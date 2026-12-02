@@ -239,8 +239,11 @@ const ARTIFACT_DIRS: &[&str] = &[
 
 /// Removing a worktree also deletes its IGNORED files (.env, local data, run
 /// logs). Allowed: build-artifact dirs, symlinks, and files byte-identical to
-/// the main checkout's copy (bootstrap-copied config). Returns the first
-/// ignored path that would be lost.
+/// the main checkout's copy (bootstrap-copied config). An ignored directory is
+/// judged by what is inside it: one holding only symlinks (a link script's
+/// `fixtures/<deps>/` pointing at shared checkouts) loses nothing either
+/// (2026-12-02: 161 merged worktrees, 107 GiB, were kept for an 8 KiB dir of links).
+/// Returns the first ignored path that would be lost.
 pub fn ignored_data(wt: &Path, main: &Path) -> Option<String> {
     let o = git(
         wt,
@@ -251,32 +254,62 @@ pub fn ignored_data(wt: &Path, main: &Path) -> Option<String> {
             "--untracked-files=normal",
         ],
     )?;
+    let mut budget = IGNORED_DIR_ENTRIES;
     for l in o.stdout.lines() {
         let Some(rel) = l.strip_prefix("!! ") else {
             continue;
         };
         let rel = rel.trim_end_matches('/');
-        if Path::new(rel)
-            .components()
-            .any(|c| ARTIFACT_DIRS.contains(&c.as_os_str().to_string_lossy().as_ref()))
-        {
-            continue;
+        if let Some(lost) = ignored_loss(wt, main, Path::new(rel), &mut budget) {
+            return Some(lost);
         }
-        let p = wt.join(rel);
-        let Ok(md) = std::fs::symlink_metadata(&p) else {
-            continue;
-        };
-        if md.file_type().is_symlink() {
-            continue;
-        }
-        if md.is_file() {
-            if let (Ok(a), Ok(b)) = (std::fs::read(&p), std::fs::read(main.join(rel))) {
-                if a == b {
-                    continue;
-                }
+    }
+    None
+}
+
+/// Entries an ignored directory may hold before it simply counts as data.
+const IGNORED_DIR_ENTRIES: usize = 10_000;
+
+/// The first path under ignored `rel` whose removal would lose data, None when all of it is
+/// regenerable: an artifact dir, a symlink, a file identical to the main checkout's copy, or a
+/// directory of only such entries.
+fn ignored_loss(wt: &Path, main: &Path, rel: &Path, budget: &mut usize) -> Option<String> {
+    if rel
+        .components()
+        .any(|c| ARTIFACT_DIRS.contains(&c.as_os_str().to_string_lossy().as_ref()))
+    {
+        return None;
+    }
+    let p = wt.join(rel);
+    let Ok(md) = std::fs::symlink_metadata(&p) else {
+        return None;
+    };
+    if md.file_type().is_symlink() {
+        return None;
+    }
+    let shown = rel.to_string_lossy().into_owned();
+    if md.is_file() {
+        if let (Ok(a), Ok(b)) = (std::fs::read(&p), std::fs::read(main.join(rel))) {
+            if a == b {
+                return None;
             }
         }
-        return Some(rel.to_string());
+        return Some(shown);
+    }
+    if !md.is_dir() {
+        return Some(shown);
+    }
+    let Ok(rd) = std::fs::read_dir(&p) else {
+        return Some(shown);
+    };
+    for e in rd.flatten() {
+        if *budget == 0 {
+            return Some(shown);
+        }
+        *budget -= 1;
+        if let Some(lost) = ignored_loss(wt, main, &rel.join(e.file_name()), budget) {
+            return Some(lost);
+        }
     }
     None
 }
@@ -315,6 +348,33 @@ mod tests {
         assert_eq!(landed_ref(&d, "origin/main", &["origin/nope".into()], false), None);
         sh(&d, &["commit", "-q", "--allow-empty", "-m", "unlanded"]);
         assert_eq!(landed_ref(&d, "origin/main", &dev, false), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An ignored dir of symlinks is not data; an ignored dir holding one real file is.
+    #[test]
+    fn ignored_dir_of_symlinks_is_not_data() {
+        let d = std::env::temp_dir().join(format!("dr-ign-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (main, wt) = (d.join("main"), d.join("wt"));
+        std::fs::create_dir_all(&main).unwrap();
+        sh(&main, &["init", "-q", "-b", "main"]);
+        std::fs::write(main.join(".gitignore"), "fixtures/links/\n.env\n").unwrap();
+        sh(&main, &["add", ".gitignore"]);
+        sh(&main, &["commit", "-q", "-m", "base"]);
+        sh(&main, &["worktree", "add", "-q", "-b", "task", wt.to_str().unwrap()]);
+        let links = wt.join("fixtures/links");
+        std::fs::create_dir_all(links.join("nested")).unwrap();
+        std::os::unix::fs::symlink(&main, links.join("dep")).unwrap();
+        std::os::unix::fs::symlink(&main, links.join("nested/dep2")).unwrap();
+        assert_eq!(ignored_data(&wt, &main), None);
+        std::fs::write(links.join("nested/notes.txt"), "mine").unwrap();
+        assert_eq!(ignored_data(&wt, &main).as_deref(), Some("fixtures/links/nested/notes.txt"));
+        std::fs::remove_file(links.join("nested/notes.txt")).unwrap();
+        std::fs::write(wt.join(".env"), "SECRET=1").unwrap();
+        assert_eq!(ignored_data(&wt, &main).as_deref(), Some(".env"));
+        std::fs::write(main.join(".env"), "SECRET=1").unwrap();
+        assert_eq!(ignored_data(&wt, &main), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

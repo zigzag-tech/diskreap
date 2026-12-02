@@ -1115,6 +1115,7 @@ pub fn scan(o: &ScanOpts) -> Plan {
             Strat::AgeFiles => ("age-files", 0, vec![]),
             Strat::AgeEntries(d) => ("age-entries", d, vec![]),
             Strat::Cmd(a) => ("cmd", 0, a.iter().map(|s| s.to_string()).collect()),
+            Strat::HfHub => ("hf-hub", 0, vec![]),
         };
         let days = policy.cache_days(c.days);
         let mut it = item("cache", &dir, 0, 0);
@@ -1132,6 +1133,17 @@ pub fn scan(o: &ScanOpts) -> Plan {
                 it.why = format!(
                     "{} total; the tool prunes what is unused",
                     util::human(r.total)
+                );
+            } else if strat == "hf-hub" && r.bytes > 0 {
+                let h = crate::hf::pass(&dir, days, &cx, false);
+                it.bytes = h.bytes;
+                it.why = format!(
+                    "{} repo(s) unused > {days}d, content no link resolves to (of {} unlinked, {}) idle > {}d ({} total)",
+                    h.idle_repos.len(),
+                    h.orphans,
+                    util::human(h.orphan_bytes),
+                    crate::hf::ORPHAN_IDLE_DAYS,
+                    util::human(h.total)
                 );
             } else if r.bytes == 0 {
                 it.ok = false;

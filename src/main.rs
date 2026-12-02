@@ -5,6 +5,7 @@ mod feedback;
 mod ingress;
 mod instructions;
 mod git;
+mod hf;
 mod mounts;
 mod plan;
 mod platform;

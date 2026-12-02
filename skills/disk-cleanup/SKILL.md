@@ -59,11 +59,13 @@ Each category lists what is reclaimable now, plus skipped items with the reason:
 - **cache** — re-downloadable caches (pip, npm, pnpm, uv, cargo, go, gradle,
   maven, pub, conda pkgs, Playwright/Puppeteer browsers, browser caches,
   Hugging Face / ModelScope / torch models, Xcode DerivedData, `~/Library/Caches`),
-  pruned by last use (file atime) — only entries unused for the horizon go.
+  pruned by last use (file atime) — only entries unused for the horizon go. The Hugging Face
+  hub is judged per repo through its links (shared blob stores included); content no link
+  resolves to goes after 2d idle.
 - **worktree** — linked git worktrees that are clean (no changes, no untracked
   files), fully merged into the main branch (incl. rebased equivalents), not
   locked, with no stash naming the branch and no ignored data beyond build
-  artifacts (an ignored `.env` that differs from the main checkout's keeps it),
+  artifacts or symlinks (an ignored `.env` that differs from the main checkout's keeps it),
   idle ≥ 3d (30d when HEAD is detached — likely a pin), not in use by a process
   or a tmux pane. The branch is kept.
 - **Under pressure only** (level low/critical): unknown `~/.cache/<app>` dirs
