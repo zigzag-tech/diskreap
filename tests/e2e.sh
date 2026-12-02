@@ -116,6 +116,16 @@ big "$A/model-choices-1.json" 1K; big "$A/model-choices-2.json" 1K
 
 # Age everything 60 days, then make one model recently used.
 chmod -R u+w "$H/repo/artifacts"
+# Text streams beyond *.log (stream.rs): a time-stamped journal outside any repo or dot-dir is
+# compressed; untimed text, an app's own journal, a database name, a fresh one and a kept one
+# are not. Sparse middles keep the fixtures cheap; only the 64 KiB ends are sampled.
+stream() { mkdir -p "$(dirname "$1")"; for i in $(seq 1 2000); do printf '{"ts":"2026-11-01T10:%02d:00Z","n":%d}\n' $((i % 60)) "$i"; done >"$1"; truncate -s 510M "$1"; for i in $(seq 1 2000); do printf '{"ts":"2026-11-02T10:%02d:00Z","n":%d}\n' $((i % 60)) "$i"; done >>"$1"; }
+stream "$H/runs/events.jsonl"
+stream "$H/runs/recent.jsonl"
+stream "$H/runs/state.db"
+stream "$H/.config/app/journal.jsonl"
+stream "$H/runs/kept/events.jsonl"; touch "$H/runs/kept/.diskreap-keep"
+{ for i in $(seq 1 3000); do echo "plain prose line $i without any clock"; done; } >"$H/runs/untimed.out"; truncate -s 510M "$H/runs/untimed.out"; for i in $(seq 1 3000); do echo "plain prose line $i"; done >>"$H/runs/untimed.out"
 find "$H" "$T/tmp" -mindepth 1 -exec touch -h -a -m -d '60 days ago' {} +
 chmod -R a-w "$H/repo/artifacts/run1/hub"
 touch -a "$H/.cache/huggingface/hub/models--new/w"
@@ -123,6 +133,7 @@ touch -d '2 days ago' "$A/tool-output/call_new.txt"; touch -d '10 days ago' "$A/
 touch "$H/active/.git/index"   # someone ran git there just now
 for d in 1 2 3 4 5; do touch -d "$((11 - d)) days ago" "$H/db-backups/host1/unchain-2026110$d-043001.dump"; done
 touch -d '10 days ago' "$H/db-backups/stubs/site-20261101.tar"
+touch -d '2 days ago' "$H/runs/recent.jsonl"   # < 7 x the 24 h log horizon
 touch -a "$T/tmp/sess/input/blob"
 for d in 2 3 4; do touch -d "$((10 - d)) days ago" "$H/db-backups/stubs/site-2026110$d.tar"; done
 ledger() { # path bytes mtime
@@ -157,6 +168,11 @@ expect() {
 expect repo/node_modules ok
 expect repo/artifacts/run1/hub/node_modules ok
 expect repo/app.log "skip: < 500"
+expect runs/events.jsonl ok
+expect runs/recent.jsonl "skip: written"
+for f in runs/untimed.out runs/state.db .config/app/journal.jsonl runs/kept/events.jsonl; do
+  [ -z "$(v "$f")" ] && echo "ok    $f is not a stream candidate" || { echo "FAIL  $f judged: $(v "$f")"; fail=1; }
+done
 expect wt-merged ok
 expect wt-unmerged "skip: has commits not in"
 expect wt-stashed "skip: a stash entry"
@@ -232,6 +248,8 @@ kept .local/share/uv/tools/ytdl
 kept apps/tool/venv
 kept active/target
 kept repo/app.log
+gone runs/events.jsonl; kept runs/events.jsonl.zst
+kept runs/recent.jsonl; kept runs/untimed.out; kept runs/state.db; kept .config/app/journal.jsonl; kept runs/kept/events.jsonl
 gone "$T/tmp/stale-build"
 gone "$T/tmp/sess/old-a"; gone "$T/tmp/sess2/other"; gone "$T/tmp/claude-1000/proj/sess/scratch-old"
 for f in sess/input/blob sess/live/blob sess2/mod/x.mjs claude-1000/proj/sess/live.txt deep/a/b/c/old/blob; do

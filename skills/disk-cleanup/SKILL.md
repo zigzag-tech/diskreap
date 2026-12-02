@@ -41,7 +41,9 @@ Each category lists what is reclaimable now, plus skipped items with the reason:
   images no container uses (created 7d+ ago) only when critical. Sizes are
   upper bounds: recent cache is kept and image layers may be shared.
 - **log** — `*.log` / `*.log.N` ≥ 500 MB (100 MB critical), unwritten for 24h,
-  not open, not tracked by git → compressed with zstd (lossless).
+  not open, not tracked by git → compressed with zstd (lossless). Any other name only as an
+  append-only text stream (time-stamped text at both ends, not a database, not in a dot-dir
+  or repo), unwritten and unread 7d.
 - **tmp** — your own entries under `/tmp`, `/var/tmp`, `$TMPDIR`, untouched 7d
   (2d critical), not in use (open, cwd, or named on a command line), and holding
   no socket/FIFO. An entry kept for something inside it is split and its entries

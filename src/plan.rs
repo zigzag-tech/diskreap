@@ -1,6 +1,7 @@
 //! Stage 1: scan → plan. Read-only. Every candidate gets a verdict (ok / skip
 //! with the reason) using the same `check` that stage 2 re-runs right before it acts.
 
+use crate::stream;
 use crate::act;
 use crate::git;
 use crate::mounts::{self, Mount};
@@ -484,13 +485,32 @@ pub fn check(it: &Item, cx: &Ctx) -> Result<(), String> {
             if let Some(src) = cx.refs.within(p) {
                 return Err(format!("referenced by {src}"));
             }
-            let md = std::fs::metadata(p).map_err(|e| e.to_string())?;
+            let md = std::fs::symlink_metadata(p).map_err(|e| e.to_string())?;
+            if !md.is_file() {
+                return Err("not a regular file".into());
+            }
             if md.len() < cx.policy.log_min_bytes {
                 return Err(format!("< {}", util::human(cx.policy.log_min_bytes)));
             }
+            // `*.log` by name; any other name only as an append-only text stream (stream.rs).
+            let named = p.file_name().is_some_and(|n| crate::rules::is_log(&n.to_string_lossy()));
+            if !named {
+                stream::placement(p, cx.home)?;
+                if keep_marked(p.parent().unwrap_or(p), cx.home) {
+                    return Err("protected by .diskreap-keep".into());
+                }
+            }
+            let horizon = cx.policy.log_idle_hours * 3600 * if named { 1 } else { stream::HORIZON_FACTOR };
             let mt = crate::platform::mtime(&md);
-            if t - mt < cx.policy.log_idle_hours * 3600 {
+            if t - mt < horizon {
                 return Err(format!("written {} ago", util::ago(mt)));
+            }
+            if !named {
+                let at = crate::platform::atime(&md);
+                if t - at < horizon {
+                    return Err(format!("read {} ago", util::ago(at)));
+                }
+                stream::evidence(p)?;
             }
             if let Some(top) = git::toplevel(p.parent().unwrap_or(p)) {
                 if git::tracked(&top, p) {
@@ -1100,8 +1120,17 @@ pub fn scan(o: &ScanOpts) -> Plan {
         if ok_worktrees.iter().any(|wt| f.path.starts_with(wt)) {
             continue;
         }
+        let named = f.path.file_name().is_some_and(|n| is_log(&n.to_string_lossy()));
+        // A large file of another name that is not a text record stream is simply not this
+        // rule's business: no line for it (a full scan meets every model and database).
+        if !named && (stream::placement(&f.path, &home).is_err() || stream::evidence(&f.path).is_err()) {
+            continue;
+        }
         let mut it = item("log", &f.path, f.size * 9 / 10, f.mtime);
         verdict(&mut it, &cx);
+        if it.ok && !named {
+            it.why = "append-only text stream (time-stamped records at both ends), idle → zstd".into();
+        }
         items.push(it);
     }
 

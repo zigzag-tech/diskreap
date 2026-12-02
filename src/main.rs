@@ -14,6 +14,7 @@ mod rules;
 mod serve;
 mod sha;
 mod spool;
+mod stream;
 mod util;
 mod walk;
 
