@@ -155,6 +155,9 @@ pub enum Strat {
     AgeEntries(usize),
     /// The tool's own prune command (it knows its store's invariants).
     Cmd(&'static [&'static str]),
+    /// A Hugging Face hub: repos judged with the content their links resolve to, and
+    /// content no link resolves to (see hf.rs).
+    HfHub,
 }
 
 pub struct Cache {
@@ -213,7 +216,7 @@ pub const CACHES: &[Cache] = &[
     c(".cache/chromium", Strat::AgeFiles, 7),
     c(".cache/mozilla", Strat::AgeFiles, 7),
     // ML model hubs (one entry = one model). Re-downloads are large and can be slow: longer horizon.
-    c(".cache/huggingface/hub", Strat::AgeEntries(1), 45),
+    c(".cache/huggingface/hub", Strat::HfHub, 45),
     c(".cache/huggingface/xet", Strat::AgeFiles, 30),
     c(".cache/modelscope/hub/models", Strat::AgeEntries(2), 45),
     c(".cache/torch/hub", Strat::AgeFiles, 45),

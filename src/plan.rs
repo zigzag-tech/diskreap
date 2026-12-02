@@ -1115,6 +1115,7 @@ pub fn scan(o: &ScanOpts) -> Plan {
             Strat::AgeFiles => ("age-files", 0, vec![]),
             Strat::AgeEntries(d) => ("age-entries", d, vec![]),
             Strat::Cmd(a) => ("cmd", 0, a.iter().map(|s| s.to_string()).collect()),
+            Strat::HfHub => ("hf-hub", 0, vec![]),
         };
         let days = policy.cache_days(c.days);
         let mut it = item("cache", &dir, 0, 0);

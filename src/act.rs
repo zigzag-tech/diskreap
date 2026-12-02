@@ -168,6 +168,12 @@ pub fn cache_pass(it: &Item, cx: &Ctx, delete: bool) -> CacheResult {
         }
         return r;
     }
+    if c.strat == "hf-hub" {
+        let p = crate::hf::pass(dir, c.days, cx, delete);
+        r.total = p.total;
+        r.bytes = p.bytes;
+        return r;
+    }
     let cutoff = now() - c.days * DAY;
     let root_dev = match fs::symlink_metadata(dir) {
         Ok(m) => platform::dev(&m),
