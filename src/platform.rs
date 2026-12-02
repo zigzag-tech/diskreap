@@ -75,6 +75,22 @@ mod imp {
     pub fn is_privileged() -> bool {
         unsafe { libc::geteuid() == 0 }
     }
+    /// Run (and spawn every git child) at background priority: nice 10 and, on Linux, the
+    /// idle I/O class. A scan is never urgent; an interactive `diskreap scan` on an already
+    /// overloaded host otherwise competes at full priority (load 84 on a 6-core tower,
+    /// 2026-12-02). Children inherit both. Best effort: a refusal changes nothing else.
+    pub fn background() {
+        unsafe {
+            if libc::getpriority(libc::PRIO_PROCESS, 0) < 10 {
+                libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+            }
+            #[cfg(target_os = "linux")]
+            {
+                // IOPRIO_WHO_PROCESS = 1, IOPRIO_CLASS_IDLE = 3 << IOPRIO_CLASS_SHIFT (13).
+                libc::syscall(libc::SYS_ioprio_set, 1, 0, 3 << 13);
+            }
+        }
+    }
     /// Directories: u+rwx so they can be listed and emptied (sealed release
     /// copies are chmod a-w). Files need nothing on Unix.
     pub fn make_removable(p: &Path, m: &Metadata) -> std::io::Result<()> {
@@ -144,6 +160,7 @@ mod imp {
     pub fn is_privileged() -> bool {
         false
     }
+    pub fn background() {}
     /// Read-only attribute blocks deletion of files on Windows.
     pub fn make_removable(p: &Path, m: &Metadata) -> std::io::Result<()> {
         let mut perm = m.permissions();

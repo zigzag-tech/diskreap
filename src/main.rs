@@ -113,6 +113,7 @@ fn main() {
         eprintln!("diskreap: refusing to run as root (it cleans the invoking user's files)");
         std::process::exit(2);
     }
+    platform::background();
     match Cli::parse().cmd {
         Cmd::Status { hook, json } => status(hook, json),
         Cmd::Scan {

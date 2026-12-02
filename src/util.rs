@@ -3,6 +3,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Concurrent git subprocesses per pass: half the cores, 1..=8. Verdicts and worktree review
+/// are dominated by `git status`/`cherry`; a fixed 16 + 8 threads ran 24 at once over ~300
+/// worktrees and drove a 6-core host to load 84 (2026-12-02). Fan-out scales with the host,
+/// never with the number of worktrees.
+pub fn git_jobs() -> usize {
+    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+    (cores / 2).clamp(1, 8)
+}
+
 pub fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

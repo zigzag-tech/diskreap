@@ -966,7 +966,7 @@ fn review_worktrees(wts: &[Item], mounts: &[Mount]) -> Vec<ReviewWt> {
         .filter(|i| !i.why.starts_with("referenced by") && !i.why.starts_with("branch ") && !i.why.starts_with("orphaned"))
         .collect();
     let out = std::sync::Mutex::new(Vec::new());
-    let n = cands.len().div_ceil(8).max(1);
+    let n = cands.len().div_ceil(util::git_jobs()).max(1);
     std::thread::scope(|s| {
         for chunk in cands.chunks(n) {
             let (owners, out) = (&owners, &out);
@@ -1546,7 +1546,7 @@ fn item(cat: &str, p: &Path, bytes: u64, newest: i64) -> Item {
 
 /// Verdicts are dominated by git subprocesses: run them in parallel.
 fn verdicts(mut v: Vec<Item>, cx: &Ctx) -> Vec<Item> {
-    let n = v.len().div_ceil(16).max(1);
+    let n = v.len().div_ceil(util::git_jobs()).max(1);
     std::thread::scope(|s| {
         for chunk in v.chunks_mut(n) {
             s.spawn(move || chunk.iter_mut().for_each(|it| verdict(it, cx)));
