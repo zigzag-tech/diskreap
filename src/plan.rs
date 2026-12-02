@@ -1134,6 +1134,17 @@ pub fn scan(o: &ScanOpts) -> Plan {
                     "{} total; the tool prunes what is unused",
                     util::human(r.total)
                 );
+            } else if strat == "hf-hub" && r.bytes > 0 {
+                let h = crate::hf::pass(&dir, days, &cx, false);
+                it.bytes = h.bytes;
+                it.why = format!(
+                    "{} repo(s) unused > {days}d, content no link resolves to (of {} unlinked, {}) idle > {}d ({} total)",
+                    h.idle_repos.len(),
+                    h.orphans,
+                    util::human(h.orphan_bytes),
+                    crate::hf::ORPHAN_IDLE_DAYS,
+                    util::human(h.total)
+                );
             } else if r.bytes == 0 {
                 it.ok = false;
                 it.why = format!("{} total, nothing unused > {days}d", util::human(r.total));
