@@ -124,7 +124,7 @@ impl Classify for Rules {
     }
 
     fn file_interest(&self, name: &str) -> bool {
-        is_log(name)
+        is_log(name) || crate::stream::interesting(name, self.quick)
     }
 
     fn file(&self, _path: &Path, _name: &str, size: u64) -> Option<&'static str> {

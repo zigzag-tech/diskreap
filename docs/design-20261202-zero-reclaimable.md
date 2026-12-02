@@ -75,7 +75,33 @@ has for offloaded data — **the owner declares, diskreap verifies and acts**:
   `{"path", "bytes", "mtime", "reason"}` for a tree it no longer needs. diskreap removes the
   tree only if it is unchanged since (same size, same newest mtime), not in use and not referenced;
 - the `log` rule widened to any large file that is append-only and unwritten for the
-  horizon, not just `*.log` (lossless zstd, so it is safe without the owner's word). This one
-  is general enough to add to diskreap directly.
+  horizon, not just `*.log`. **Implemented in 0.7.2** (below).
 
-Both are follow-ups. Neither was needed to reach the target on 2026-12-02.
+The ledger is still a follow-up. Neither was needed to reach the target on 2026-12-02.
+
+## 0.7.2: append-only text streams beyond `*.log` (src/stream.rs)
+
+zstd is lossless, but compressing renames the file (`x` → `x.zst`): any reader that opens the
+path, or seeks into it by byte offset, breaks. So "append-only" has to be shown, not assumed
+from a name. A file of any name is compressed only when all of this holds:
+
+| Evidence | How it is read | What it excludes |
+|---|---|---|
+| text records at both ends | a 64 KiB sample of the head and of the tail: no NUL byte, valid UTF-8, ≥ 16 lines each | SQLite (also by its `SQLite format 3` magic), its WAL/journal, LMDB, parquet, archives, weights: every format a reader seeks into by offset is binary |
+| time-stamped records | ≥ 80% of the sampled lines at EACH end carry an ISO date, a clock time or a 10/13-digit epoch | datasets, source, documents, prose: text, but not a stream of events |
+| a complete last record | the file ends with `\n` | a file mid-write |
+| not a database or table by name | `.db .sqlite* -wal -shm -journal .wal .ldb .mdb .idx .pack .csv .tsv .parquet .arrow .lock .part …`, already compressed (`.zst .gz` and magic) | names that promise structure even when the sampled ends look like text |
+| not app-owned state | not below a dot-dir of `$HOME` (`~/.config`, `~/.local/state`, …), not inside a git checkout | an app's own journal that it replays by path at start (the 44 GiB journal of 2026-12-02 lives in `~/.config`: that is the owner's call, via the ledger) |
+| idle for 7x the log horizon | mtime AND atime older than 7 d (low), 42 h (critical), 49 d (ok); the samples are read with O_NOATIME | anything still read or written |
+
+Then the existing `log` gates: at least the level's size threshold (500 MB low, 100 MB critical,
+1 GB ok), not open by any process, not referenced by a service/cron/config (`protect_paths`
+included), not tracked by git, re-checked right before compressing. The walker never reports
+files under a `.diskreap-keep` dir, and the verdict checks the marker again. A large file that
+fails the content or placement evidence is not listed at all (a full scan meets every model and
+database; they are simply not this rule's business). A quick scan stats only likely names
+(`.jsonl .ndjson .out .err .txt .trace .events`); a full scan considers every name.
+
+Not proven, and accepted: a tool that tails a stream by saved offset after a week of silence
+(a log shipper's cursor). The process is not running (not open), no unit names the file, and
+the horizon is a week. The same risk has always applied to `*.log`.
