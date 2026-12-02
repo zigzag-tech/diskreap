@@ -108,6 +108,7 @@ diskreap watches `$HOME`'s filesystem and every temp root (`/tmp`, `/var/tmp`, `
 git clone https://github.com/zigzag-tech/diskreap && cd diskreap
 ./install.sh                 # binary + hourly keep-above guard (acts below min(15%, 100 GiB)) (systemd user / launchd / cron) + agent skill links
 ./install.sh --claude-hook   # also warn Claude Code sessions when the disk is low
+./install.sh --prebuilt BIN  # install a binary built elsewhere (same OS/arch) instead of cargo install — for hosts without a Rust toolchain
 ```
 
 Or just the binary: `cargo install --git https://github.com/zigzag-tech/diskreap`.

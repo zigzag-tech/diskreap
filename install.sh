@@ -7,23 +7,36 @@
 #                                # warns agents when the disk is low
 #   ./install.sh --no-timer      # binary + skill only
 #   ./install.sh --serve         # also run `diskreap serve` (Benchday Disk Cleanup plugin)
+#   ./install.sh --prebuilt BIN  # install BIN (built elsewhere for this OS/arch) instead of
+#                                # `cargo install`: for hosts that must not carry a Rust toolchain
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 timer=1
 hook=0
 serve=0
-for a in "$@"; do
-  case "$a" in
+prebuilt=""
+while [ $# -gt 0 ]; do
+  case "$1" in
     --no-timer) timer=0 ;;
     --claude-hook) hook=1 ;;
     --serve) serve=1 ;;
-    *) echo "unknown option: $a" >&2; exit 2 ;;
+    --prebuilt) [ $# -ge 2 ] || { echo "--prebuilt needs a binary path" >&2; exit 2; }; prebuilt="$2"; shift ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
+  shift
 done
 
-cargo install --quiet --locked --path "$here" --force
-bin="$(command -v diskreap || echo "$HOME/.cargo/bin/diskreap")"
+if [ -n "$prebuilt" ]; then
+  # Same destination as `cargo install`, so the timer/hook paths do not depend on how it got here.
+  "$prebuilt" --version >/dev/null || { echo "--prebuilt $prebuilt does not run on this host" >&2; exit 1; }
+  mkdir -p "$HOME/.cargo/bin"
+  install -m 755 "$prebuilt" "$HOME/.cargo/bin/diskreap.new" && mv -f "$HOME/.cargo/bin/diskreap.new" "$HOME/.cargo/bin/diskreap"
+  bin="$HOME/.cargo/bin/diskreap"
+else
+  cargo install --quiet --locked --path "$here" --force
+  bin="$(command -v diskreap || echo "$HOME/.cargo/bin/diskreap")"
+fi
 echo "installed $bin"
 
 # Agent skill: link into every agent skill dir that exists.
