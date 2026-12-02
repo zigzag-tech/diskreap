@@ -56,8 +56,26 @@ while `~/.cache` held 364 GiB, `~/worktrees` 357 GiB (505 worktrees "needing a h
    deleted is exactly the kind of input that should not bypass the per-rule evidence gates;
    it would not have fixed either bug above. Not done.
 
-## Not handled, on purpose
+## Not handled, on purpose — and what that left on the table
 
 App-owned stores (`livestack-workloads/authority`, `jingway-worker/repo-sync`,
 `~/.config/benchday/client`, agent session logs) need their owners' GC. They stay
 report-only.
+
+The same day, those stores turned out to be the largest wins, freed by hand by another
+agent: 94 GiB of a sync tool's `integration/` scratch trees for runs that had succeeded
+more than 7 days earlier, and a 44 GiB append-only event journal that zstd compressed to 83 MiB.
+diskreap saw neither (one sits in `~/.local/state`, the other in `~/.config`, and neither
+matches any rule). Neither a level nor a widening policy fixes this generally: what makes
+such data disposable ("the run succeeded", "the journal is append-only and replayed from
+the start") is known only to the app. The general mechanism is the one diskreap already
+has for offloaded data — **the owner declares, diskreap verifies and acts**:
+
+- a reclaim ledger, like `offloaded.jsonl`, where an app appends
+  `{"path", "bytes", "mtime", "reason"}` for a tree it no longer needs. diskreap removes the
+  tree only if it is unchanged since (same size, same newest mtime), not in use and not referenced;
+- the `log` rule widened to any large file that is append-only and unwritten for the
+  horizon, not just `*.log` (lossless zstd, so it is safe without the owner's word). This one
+  is general enough to add to diskreap directly.
+
+Both are follow-ups. Neither was needed to reach the target on 2026-12-02.
