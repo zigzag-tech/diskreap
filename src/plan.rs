@@ -628,7 +628,8 @@ fn is_backup_dir(p: &Path) -> bool {
 
 /// A backup's series: its name with each date/time/counter stamp replaced by `#`; None = no
 /// stamp to rotate by. A stamp is a run of digits and `-_.:` (and an ISO `T` between digits)
-/// holding at least 4 digits and touching no letter: `d895982f` is a hash, a name, not a date
+/// holding at least 8 digits (a full date; `2022` is an archive's year, not a run to rotate)
+/// and touching no letter: `d895982f` is a hash, a name, not a date
 /// (a content-addressed store in a backup dir must never be "rotated"). A short number glued
 /// to a word stays in the name: `db1` and `db2` are two databases, not two dates of one.
 pub fn backup_series(name: &str) -> Option<String> {
@@ -655,7 +656,7 @@ pub fn backup_series(name: &str) -> Option<String> {
         let rest = &run[lead..];
         let digits = rest.chars().filter(|x| x.is_ascii_digit()).count();
         let touches_end = i < c.len() && rest.ends_with(|x: char| x.is_ascii_digit());
-        if lead < 4 && digits >= 4 && !touches_end {
+        if lead < 4 && digits >= 8 && !touches_end {
             out.push_str(&run[..lead]);
             out.push('#');
             stamped = true;
@@ -666,12 +667,41 @@ pub fn backup_series(name: &str) -> Option<String> {
     stamped.then_some(out)
 }
 
+/// Extensions a backup job writes. A dated photo, recording or document is an original.
+const BACKUP_EXTS: &[&str] = &[
+    "dump", "sql", "tar", "tgz", "gz", "zst", "xz", "bz2", "zip", "7z", "bak", "backup", "db", "sqlite", "sqlite3", "rdb", "age", "gpg", "enc",
+];
+
+/// The series an entry of a *backup* dir may be rotated in; None = a human decides. A file
+/// must look like a backup job's output, and a dated directory must sit directly in the
+/// *backup* dir: deeper down it is as likely a record (`meetings/20260210`) as a snapshot.
+/// (2026-12-11: tax years, photos and meeting notes in a ~/backup-restore were candidates.)
+fn rotation_series(p: &Path, is_dir: bool) -> Option<String> {
+    let name = p.file_name()?.to_string_lossy();
+    let rotates = if is_dir {
+        p.parent().is_some_and(is_backup_dir)
+    } else {
+        name.split('.').skip(1).any(|part| {
+            let ext = part.split(['-', '_']).next().unwrap_or_default().to_ascii_lowercase();
+            BACKUP_EXTS.contains(&ext.as_str())
+        })
+    };
+    rotates.then(|| backup_series(&name)).flatten()
+}
+
+/// Files that sit at the top of a home directory: a *backup* dir holding one is a copy of a home.
+const HOME_MARKERS: &[&str] = &[".bashrc", ".zshrc", ".profile", ".bash_profile", ".gitconfig", ".ssh", ".config"];
+
 /// Why a *backup* dir's contents are not ours to rotate, if they are not: a repository's
 /// files are git's business, and an app's own backups (under a dot-dir or an install root
-/// such as `Library/Application Support`) are rotated by the app.
+/// such as `Library/Application Support`) are rotated by the app. A copy of a home holds
+/// originals, whatever their names look like.
 fn backup_unmanaged(r: &Path, home: &Path) -> Option<String> {
     if let Some(top) = git::toplevel(r) {
         return Some(format!("backup dir inside a git repository ({})", top.display()));
+    }
+    if HOME_MARKERS.iter().any(|m| r.join(m).symlink_metadata().is_ok()) {
+        return Some("a copy of a home directory, not rotated backups — a human decides".into());
     }
     let rel = r.strip_prefix(home).ok()?;
     if rel.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')) {
@@ -684,8 +714,7 @@ fn backup_unmanaged(r: &Path, home: &Path) -> Option<String> {
 /// same name once stamps are stripped). Only a sibling at least half its size counts as
 /// newer: a broken job writing stubs every night must not push the real backups out.
 fn old_backup(p: &Path, cx: &Ctx) -> Result<(), String> {
-    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let series = backup_series(&name).ok_or("no date stamp to rotate by")?;
+    let series = rotation_series(p, p.is_dir()).ok_or("not a dated backup to rotate")?;
     let root = p
         .ancestors()
         .skip(1)
@@ -705,8 +734,8 @@ fn old_backup(p: &Path, cx: &Ctx) -> Result<(), String> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.path() != p && backup_series(&e.file_name().to_string_lossy()).as_deref() == Some(series.as_str()))
-        .filter(|e| e.file_type().is_ok_and(|t| !t.is_symlink()))
+        .filter(|e| e.file_type().is_ok_and(|t| !t.is_symlink() && rotation_series(&e.path(), t.is_dir()).as_deref() == Some(series.as_str())))
+        .filter(|e| e.path() != p)
         .map(|e| (e.path(), act::tree_stats(&e.path())))
         .filter(|(q, s)| s.bytes >= st.bytes / 2 && (s.newest, q.as_path()) > (st.newest, p))
         .count();
@@ -1463,7 +1492,7 @@ fn backup_series_in(d: &Path, depth: usize, old: &mut Vec<Item>, items: &mut Vec
         if ft.is_symlink() {
             continue;
         }
-        match backup_series(&e.file_name().to_string_lossy()) {
+        match rotation_series(&p, ft.is_dir()) {
             Some(s) => series.entry(s).or_default().push((p.clone(), act::tree_stats(&p))),
             None if ft.is_dir() && depth < 2 && backup_series_in(&p, depth + 1, old, items) => dated_below = true,
             None => undated.push(p),
@@ -1670,6 +1699,18 @@ mod tests {
     }
 
     #[test]
+    fn only_backup_output_rotates() {
+        let r = |p: &str, d| rotation_series(Path::new(p), d);
+        assert!(r("/h/backups/pg/db-20261104.dump", false).is_some());
+        assert!(r("/h/backups/db.sql-20261104", false).is_some());
+        assert!(r("/h/backups/site_20261104.tar.gz.age", false).is_some());
+        assert!(r("/h/backups/2026-11-04", true).is_some());
+        assert_eq!(r("/h/backups/IMG_20260722_130105.jpg", false), None);
+        assert_eq!(r("/h/backups/state/worker-1778146743-34201.toml", false), None);
+        assert_eq!(r("/h/backups/quantum/meetings/20260210", true), None);
+    }
+
+    #[test]
     fn backup_series_strip_dates_not_ids() {
         assert_eq!(backup_series("unchain-20261104-043001.dump").as_deref(), Some("unchain#dump"));
         assert_eq!(backup_series("unchain-20261108-043001.dump"), backup_series("unchain-20261104-043001.dump"));
@@ -1677,6 +1718,8 @@ mod tests {
         assert_eq!(backup_series("site_1699999999.tar.gz").as_deref(), Some("site#tar.gz"));
         assert_eq!(backup_series("db1.dump"), None, "a short number names a thing, not a date");
         assert_ne!(backup_series("db1-20261104.dump"), backup_series("db2-20261104.dump"));
+        assert_eq!(backup_series("2022"), None, "a year is an archive, not a run");
+        assert_eq!(backup_series("taxes-2022.zip"), None);
         assert_eq!(backup_series("latest.dump"), None);
         assert_eq!(backup_series("d895982f4f09ac4f"), None, "a hex hash is a name");
         assert_eq!(backup_series("12345678abcdef"), None);

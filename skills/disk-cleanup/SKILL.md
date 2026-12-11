@@ -71,8 +71,9 @@ Each category lists what is reclaimable now, plus skipped items with the reason:
   idle ≥ 3d (30d when HEAD is detached — likely a pin), not in use by a process
   or a tmux pane. The branch is kept.
 - **Under pressure only** (level low/critical): unknown `~/.cache/<app>` dirs
-  unused 3d as a whole, dated backups beyond the newest 3 of their series in a
-  `*backup*` dir (`backup`), and data an offload ledger says is verified off-host
+  unused 3d as a whole, dated dumps/archives/snapshot dirs beyond the newest 3 of
+  their series in a `*backup*` dir (`backup`; never photos, documents, year folders
+  or a copy of a home directory), and data an offload ledger says is verified off-host
   (`offloaded`).
 - **REPORT ONLY** — never auto-cleaned: app-local caches inside repos, data not
   modified for 90d+, trash, the newest 3 backups, live unknown app caches ≥ 1 GiB,
