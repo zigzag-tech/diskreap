@@ -103,6 +103,11 @@ for d in 1 2 3 4 5; do big "$H/db-backups/host1/unchain-2026110$d-043001.dump" 1
 big "$H/db-backups/stubs/site-20261101.tar" 11M
 big "$H/db-backups/stubs/notes/a" 1K; big "$H/old-backup/cas/d895982f4f09ac4f" 11M   # undated: one report each, never rotated
 for d in 2 3 4; do echo stub >"$H/db-backups/stubs/site-2026110$d.tar"; done
+# Archives, not rotations: year folders, photos, dated records below an undated dir, and a copy of a home.
+for y in 2021 2022 2023 2024 2025; do big "$H/my-backup/taxes/$y/return.pdf" 11M; done
+for d in 1 2 3 4 5; do big "$H/my-backup/photos/IMG_2026071${d}_213510.jpg" 11M; big "$H/my-backup/meetings/2026021$d/notes" 11M; done
+echo x >"$H/my-backup/.placeholder"; mkdir -p "$H/home-backup/.config"; echo x >"$H/home-backup/.bashrc"
+for d in 1 2 3 4 5; do big "$H/home-backup/work/export-2026110$d.zip" 11M; done
 # Offloaded: one unchanged since its ledger line, one changed.
 big "$H/archive/run1/blob" 11M; big "$H/archive/run2/blob" 11M
 
@@ -133,6 +138,7 @@ touch -d '2 days ago' "$A/tool-output/call_new.txt"; touch -d '10 days ago' "$A/
 touch "$H/active/.git/index"   # someone ran git there just now
 for d in 1 2 3 4 5; do touch -d "$((11 - d)) days ago" "$H/db-backups/host1/unchain-2026110$d-043001.dump"; done
 touch -d '10 days ago' "$H/db-backups/stubs/site-20261101.tar"
+find "$H/my-backup" "$H/home-backup" -exec touch -d '40 days ago' {} +
 touch -d '2 days ago' "$H/runs/recent.jsonl"   # < 7 x the 24 h log horizon
 touch -a "$T/tmp/sess/input/blob"
 for d in 2 3 4; do touch -d "$((10 - d)) days ago" "$H/db-backups/stubs/site-2026110$d.tar"; done
@@ -215,6 +221,8 @@ expect_cat db-backups/stubs/site-20261101.tar "report: backup kept: one of the n
 expect_cat db-backups/stubs/notes "report: backup without a date stamp"
 expect_cat old-backup "report: backup dir with no dated backups"
 [ -z "$(v old-backup/cas/d895982f4f09ac4f)" ] && echo "ok    hash-named backup content is not a series" || { echo "FAIL  hash judged"; fail=1; }
+expect_cat my-backup "report: backup dir with no dated backups"
+expect_cat home-backup "report: a copy of a home directory"
 expect archive/run1 ok
 expect archive/run2 "skip: changed since it was offloaded"
 grep -q "offloaded.jsonl line 3" "$T/scan.err" && echo "ok    malformed ledger line warned" || { echo "FAIL  ledger warning"; fail=1; }
@@ -258,6 +266,8 @@ done
 gone .cache/oldapp; kept .cache/liveapp
 gone db-backups/host1/unchain-20261101-043001.dump; gone db-backups/host1/unchain-20261102-043001.dump
 kept db-backups/host1/unchain-20261103-043001.dump; kept db-backups/stubs/site-20261101.tar
+for y in 2021 2022; do kept "my-backup/taxes/$y/return.pdf"; done
+kept my-backup/photos/IMG_20260711_213510.jpg; kept my-backup/meetings/20260211/notes; kept home-backup/work/export-20261101.zip
 gone archive/run1; kept archive/run2
 gone .local/state/agentx/rust/tool-output/call_old.txt; gone .local/state/agentx/rust/host-exec/call_1.txt
 gone .local/state/agentx/rust/checkpoints/20720273-fcac-4e86; gone .local/state/agentx/rust/model-choices-1.json
