@@ -99,6 +99,23 @@ mod imp {
         }
         Ok(())
     }
+    /// True for a RAM-backed filesystem (tmpfs, ramfs): what it holds costs memory.
+    #[cfg(target_os = "linux")]
+    pub fn is_ram_fs(p: &Path) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else { return false };
+        let mut s: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statfs(c.as_ptr(), &mut s) } != 0 {
+            return false;
+        }
+        #[allow(clippy::unnecessary_cast)]
+        let t = s.f_type as i64;
+        t == 0x0102_1994 || t == 0x8584_58f6 // TMPFS_MAGIC, RAMFS_MAGIC
+    }
+    #[cfg(not(target_os = "linux"))]
+    pub fn is_ram_fs(_p: &Path) -> bool {
+        false
+    }
     pub fn fs_space(p: &Path) -> Option<(u64, u64)> {
         use std::os::unix::ffi::OsStrExt;
         let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
@@ -170,6 +187,9 @@ mod imp {
             std::fs::set_permissions(p, perm)?;
         }
         Ok(())
+    }
+    pub fn is_ram_fs(_p: &Path) -> bool {
+        false
     }
     pub fn fs_space(p: &Path) -> Option<(u64, u64)> {
         use std::os::windows::ffi::OsStrExt;
