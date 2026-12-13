@@ -377,7 +377,10 @@ pub fn check(it: &Item, cx: &Ctx) -> Result<(), String> {
             }
             // A split entry's siblings were in use or recently written: an input of that work
             // (extracted with old mtimes, `cp -a`) that was READ recently is part of it too.
-            idle(t, if depth > 1 { st.used } else { st.newest }, cx.tmp_idle_days)
+            // A RAM-backed temp root (tmpfs) spends memory on every stale entry, and a
+            // killed tool's TemporaryDirectory never goes away by itself: a day idle is enough.
+            let horizon = if crate::platform::is_ram_fs(&root) { cx.tmp_idle_days.min(RAM_TMP_IDLE_DAYS) } else { cx.tmp_idle_days };
+            idle(t, if depth > 1 { st.used } else { st.newest }, horizon)
         }
         "build-output" if under_install_root(p, cx.home).is_some() => Err(format!(
             "inside an installation root ({}): installed software, not build output",
@@ -893,6 +896,9 @@ fn idle(t: i64, last: i64, days: i64) -> Result<(), String> {
     }
 }
 
+/// Idle horizon for entries on a RAM-backed temp root, at every level.
+pub const RAM_TMP_IDLE_DAYS: i64 = 1;
+
 /// System and per-user temp dirs (on macOS $TMPDIR is a per-user /var/folders dir).
 /// Test hook: `DISKREAP_TMP_ROOTS` (`:`-separated) replaces them, so the e2e suite never
 /// judges, let alone cleans, the real /tmp of the machine it runs on.
@@ -971,7 +977,15 @@ pub fn watched_filesystems() -> Vec<FsState> {
             total_bytes: t,
             avail_bytes: a,
             // The operator floor describes $HOME's filesystem only, not a tmpfs.
-            level: if p == home { home_level(t, a) } else { level_of(t, a) },
+            level: if p == home {
+                home_level(t, a)
+            } else if crate::platform::is_ram_fs(&p) && a < t / 2 {
+                // Half full is already pressure for RAM: the hourly `auto` clears stale
+                // temp entries there instead of waiting for the disk thresholds.
+                level_of(t, a).max(Level::Low)
+            } else {
+                level_of(t, a)
+            },
         });
     }
     out
