@@ -107,6 +107,8 @@ pub fn home_target(total: u64) -> u64 {
 
 /// The fast merged-worktree rule never goes below this: a tree touched in the last half hour is live.
 pub const MIN_MERGED_IDLE_MINUTES: i64 = 30;
+/// A cache pruned by its own tool is planned only from this size: a smaller one cannot relieve pressure.
+pub const CMD_CACHE_MIN_BYTES: u64 = 256 << 20;
 
 /// Temp entries are judged at most this deep below their temp root: deep enough for the
 /// entries of a Claude Code session, `/tmp/claude-<uid>/<project>/<session>/<entry>`.
@@ -1236,7 +1238,15 @@ pub fn scan(o: &ScanOpts) -> Plan {
         if it.ok {
             let r = act::cache_pass(&it, &cx, false);
             it.bytes = r.bytes;
-            if strat == "cmd" {
+            if strat == "cmd" && r.total < CMD_CACHE_MIN_BYTES {
+                // Its prune can free at most this much; running it every hour only adds a 0B line.
+                it.ok = false;
+                it.why = format!(
+                    "{} total, under {}: too small for the tool's prune to matter",
+                    util::human(r.total),
+                    util::human(CMD_CACHE_MIN_BYTES)
+                );
+            } else if strat == "cmd" {
                 it.why = format!(
                     "{} total; the tool prunes what is unused",
                     util::human(r.total)
