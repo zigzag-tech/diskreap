@@ -1,6 +1,6 @@
 [package]
 name = "diskreap"
-version = "0.7.4"
+version = "0.7.5"
 edition = "2021"
 description = "Hang-proof disk scanner and safe, categorized cleaner for developer machines"
 license = "MIT"

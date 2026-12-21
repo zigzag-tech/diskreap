@@ -81,7 +81,7 @@ Every rule here comes from cleaning a real 1.8 TB workstation that hit 100% whil
 
 ## Pressure levels
 
-diskreap watches `$HOME`'s filesystem and every temp root (`/tmp`, `/var/tmp`, `$TMPDIR`) that lives on a different one. A full tmpfs counts too: it is RAM. A RAM-backed temp root (tmpfs, ramfs) is `low` once it is half full, so the hourly `auto` clears it, and its entries go after one idle day at every level (a killed tool's `TemporaryDirectory` never cleans itself up). `status` and the hook report each one under pressure, and temp entries are judged by their own filesystem's level.
+diskreap watches `$HOME`'s filesystem and every temp root (`/tmp`, `/var/tmp`, `$TMPDIR`) that lives on a different one. A full tmpfs counts too: it is RAM. A RAM-backed temp root (tmpfs, ramfs) is `low` once it is half full, so the hourly `auto` clears it, and its entries go after hours idle, not days: 24 h when ok, 6 h when low, 2 h when critical (a killed tool's `TemporaryDirectory` never cleans itself up, and leaked ones can fill a tmpfs within a day). `status` and the hook report each one under pressure, and temp entries are judged by their own filesystem's level.
 
 
 | Level | Free space | Effect |

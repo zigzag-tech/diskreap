@@ -294,7 +294,7 @@ mod tests {
         let inuse = InUse::from(&[]);
         let refs = Refs::default();
         let policy = Policy::for_level(Level::Low);
-        let cx = Ctx { tmp_idle_days: 7, home, inuse: &inuse, refs: &refs, policy: &policy, mounts: &[] };
+        let cx = Ctx { tmp_idle_days: 7, ram_tmp_idle_hours: 24, home, inuse: &inuse, refs: &refs, policy: &policy, mounts: &[] };
         f(&cx)
     }
 

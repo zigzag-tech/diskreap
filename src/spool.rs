@@ -208,7 +208,7 @@ mod tests {
     fn run(d: &Path, inuse: &InUse, delete: bool) -> Pass {
         let policy = Policy::for_level(Level::Ok);
         let refs = Refs::default();
-        let cx = Ctx { tmp_idle_days: 7, home: d, inuse, refs: &refs, policy: &policy, mounts: &[] };
+        let cx = Ctx { tmp_idle_days: 7, ram_tmp_idle_hours: 24, home: d, inuse, refs: &refs, policy: &policy, mounts: &[] };
         pass(d, &cx, delete)
     }
 
