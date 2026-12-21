@@ -48,6 +48,9 @@ big ../wt-merged/node_modules/z/big 15M
 git init -q -b main "$H/svc"
 (cd "$H/svc" && printf 'venv/\n' >.gitignore && echo x >requirements.txt && git add . && git commit -qm i)
 big "$H/svc/venv/lib/big" 12M
+# Command-pruned caches (the tool path is under $HOME): a small one is not worth the tool's prune.
+big "$H/miniconda3/pkgs/small/blob" 2M
+mkdir -p "$H/miniconda3/bin"; printf '#!/bin/sh\nexit 0\n' >"$H/miniconda3/bin/conda"; chmod +x "$H/miniconda3/bin/conda"
 touch "$H/svc/venv/pyvenv.cfg"
 mkdir -p "$H/.config/systemd/user"
 printf '[Service]\nExecStart=%s/svc/venv/bin/python -m srv\n' "$H" >"$H/.config/systemd/user/svc.service"
@@ -196,6 +199,7 @@ expect apps/tool/venv "skip: no project manifest"
 expect active/target "skip: active"
 expect exported/daemon/target ok
 expect .cache/huggingface/hub ok
+expect miniconda3/pkgs "skip: 2.0M total, under 256.0M"
 expect "$T/tmp/stale-build" ok
 expect "$T/tmp/live-session" "skip: holds a socket"
 expect "$T/tmp/sess" "skip: in use"
