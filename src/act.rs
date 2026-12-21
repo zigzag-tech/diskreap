@@ -486,6 +486,7 @@ pub fn apply(plan: &Plan, o: &ApplyOpts) -> ApplyResult {
     let policy = plan.policy.clone().with_operator_config();
     let cx = Ctx {
         tmp_idle_days: plan::tmp_idle_days(plan.level),
+        ram_tmp_idle_hours: plan::ram_tmp_idle_hours(plan.level),
         home: &home,
         inuse: &inuse,
         refs: &refs,

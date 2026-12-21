@@ -324,6 +324,8 @@ pub struct Ctx<'a> {
     /// Judged by the pressure of the temp dirs' own filesystem (a full tmpfs
     /// while $HOME is fine — zz-joe, 2026-10-01).
     pub tmp_idle_days: i64,
+    /// Hours an entry on a RAM-backed temp root may sit idle (`ram_tmp_idle_hours`).
+    pub ram_tmp_idle_hours: i64,
     pub home: &'a Path,
     pub inuse: &'a InUse,
     pub refs: &'a Refs,
@@ -378,9 +380,13 @@ pub fn check(it: &Item, cx: &Ctx) -> Result<(), String> {
             // A split entry's siblings were in use or recently written: an input of that work
             // (extracted with old mtimes, `cp -a`) that was READ recently is part of it too.
             // A RAM-backed temp root (tmpfs) spends memory on every stale entry, and a
-            // killed tool's TemporaryDirectory never goes away by itself: a day idle is enough.
-            let horizon = if crate::platform::is_ram_fs(&root) { cx.tmp_idle_days.min(RAM_TMP_IDLE_DAYS) } else { cx.tmp_idle_days };
-            idle(t, if depth > 1 { st.used } else { st.newest }, horizon)
+            // killed tool's TemporaryDirectory never goes away by itself: hours idle are enough.
+            let last = if depth > 1 { st.used } else { st.newest };
+            if crate::platform::is_ram_fs(&root) {
+                idle_hours(t, last, cx.ram_tmp_idle_hours)
+            } else {
+                idle(t, last, cx.tmp_idle_days)
+            }
         }
         "build-output" if under_install_root(p, cx.home).is_some() => Err(format!(
             "inside an installation root ({}): installed software, not build output",
@@ -896,8 +902,24 @@ fn idle(t: i64, last: i64, days: i64) -> Result<(), String> {
     }
 }
 
-/// Idle horizon for entries on a RAM-backed temp root, at every level.
-pub const RAM_TMP_IDLE_DAYS: i64 = 1;
+fn idle_hours(t: i64, last: i64, hours: i64) -> Result<(), String> {
+    if t - last < hours * 3600 {
+        Err(format!("active {} ago (< {hours}h)", util::ago(last)))
+    } else {
+        Ok(())
+    }
+}
+
+/// Idle horizon in hours for entries on a RAM-backed temp root. Leaked temp dirs of killed
+/// runs (~0.5 GB each) filled half a 16 GB tmpfs in under a day (lappy-bellinzona,
+/// 2026-12-21): a day-granular horizon cannot keep up, so pressure shortens it to hours.
+pub fn ram_tmp_hours_for(l: Level) -> i64 {
+    match l {
+        Level::Ok => 24,
+        Level::Low => 6,
+        Level::Critical => 2,
+    }
+}
 
 /// System and per-user temp dirs (on macOS $TMPDIR is a per-user /var/folders dir).
 /// Test hook: `DISKREAP_TMP_ROOTS` (`:`-separated) replaces them, so the e2e suite never
@@ -1000,6 +1022,18 @@ pub fn tmp_idle_days(scan_level: Level) -> i64 {
         .max()
         .unwrap_or(Level::Ok);
     Policy::for_level(scan_level.max(tmp_level)).tmp_idle_days
+}
+
+/// Horizon for RAM-backed temp entries: the stricter of the scan level and the RAM roots' own.
+pub fn ram_tmp_idle_hours(scan_level: Level) -> i64 {
+    let ram_level = watched_filesystems()
+        .iter()
+        .skip(1)
+        .filter(|f| crate::platform::is_ram_fs(Path::new(&f.path)))
+        .map(|f| f.level)
+        .max()
+        .unwrap_or(Level::Ok);
+    ram_tmp_hours_for(scan_level.max(ram_level))
 }
 
 pub fn expand(s: &str, home: &Path) -> String {
@@ -1107,6 +1141,7 @@ pub fn scan(o: &ScanOpts) -> Plan {
     let refs = Refs::collect(&home, &inuse);
     let cx = Ctx {
         tmp_idle_days: tmp_idle_days(o.level),
+        ram_tmp_idle_hours: ram_tmp_idle_hours(o.level),
         home: &home,
         inuse: &inuse,
         refs: &refs,

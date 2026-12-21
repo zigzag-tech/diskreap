@@ -339,13 +339,17 @@ o1=$(PATH="$T/nobin" DISKREAP_TEST_AVAIL_BYTES=$low "$B" auto --min-level low 2>
 grep -q '^full scan:' <<<"$o1" && echo "ok    low: auto acts and escalates to a full scan" || { echo "FAIL  low auto did not act: $o1"; fail=1; }
 o2=$(PATH="$T/nobin" DISKREAP_TEST_AVAIL_BYTES=$low "$B" auto --min-level low 2>&1 || true)
 grep -q 'full scan skipped' <<<"$o2" && echo "ok    full scan throttled within 6 h" || { echo "FAIL  full scan not throttled: $o2"; fail=1; }
-# A RAM-backed temp root (tmpfs) clears entries idle a day; a disk-backed one keeps the level's horizon.
+# A RAM-backed temp root (tmpfs) clears entries idle hours (6 h at low); a disk-backed one keeps the level's days.
 R="/dev/shm/diskreap-e2e-$$"; D="$(dirname "$B")/e2e-disk-$$"
 if [ "$(stat -f -c %T /dev/shm 2>/dev/null)" = tmpfs ] && [ "$(stat -f -c %T "$(dirname "$D")")" != tmpfs ]; then
-  big "$R/old/blob" 11M; big "$D/old/blob" 11M
+  big "$R/old/blob" 11M; big "$D/old/blob" 11M; big "$R/hours/blob" 11M; big "$R/fresh/blob" 11M
   touch -h -a -m -d '3 days ago' "$R/old/blob" "$R/old" "$D/old/blob" "$D/old"
+  touch -h -a -m -d '8 hours ago' "$R/hours/blob" "$R/hours"
+  touch -h -a -m -d '3 hours ago' "$R/fresh/blob" "$R/fresh"
   DISKREAP_TMP_ROOTS="$R:$D" "$B" scan --level low --json >"$T/ram.json" 2>/dev/null
   PLAN="$T/ram.json" expect "$R/old" ok
+  PLAN="$T/ram.json" expect "$R/hours" ok
+  [ "$(PLAN="$T/ram.json" v "$R/fresh")" != ok ] && echo "ok    $R/fresh kept (3 h < 6 h at low)" || { echo "FAIL  RAM temp entry cleared at 3 hours"; fail=1; }
   [ "$(PLAN="$T/ram.json" v "$D/old")" != ok ] && echo "ok    $D/old kept (disk temp keeps the level horizon)" || { echo "FAIL  disk temp entry cleared at 3 days"; fail=1; }
   rm -rf "$R" "$D"
 else
