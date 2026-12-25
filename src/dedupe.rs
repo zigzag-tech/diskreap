@@ -26,7 +26,8 @@
 //! two paths stay independent files. Elsewhere (ext4) a hard link: then a later in-place
 //! write through one path changes the other too. That is why the rule is limited to
 //! caches and to files idle for days, and why it runs only under pressure. Merging changes
-//! a file's ctime (link count), never its mtime or atime: rules that age data must use mtime.
+//! a file's ctime (link count), never its mtime or atime: a rule that ages by ctime sees a
+//! merged file as fresh once (each file is merged once).
 
 use crate::plan::Ctx;
 use crate::platform;
