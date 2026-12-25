@@ -442,7 +442,7 @@ fn compress(p: &Path) -> bool {
 
 /// Order of escalation: lossless/regenerable first, then what has a copy elsewhere
 /// (offloaded data, a merged worktree's branch); old backups, which have none, last.
-pub const ORDER: &[&str] = &["docker", "log", "tmp", "agent-spool", "build-output", "cache", "offloaded", "worktree", "backup"];
+pub const ORDER: &[&str] = &["docker", "log", "tmp", "agent-spool", "build-output", "cache", "offloaded", "worktree", "backup", "dedupe"];
 
 pub struct ApplyOpts<'a> {
     pub apply: bool,
@@ -564,6 +564,11 @@ pub fn apply(plan: &Plan, o: &ApplyOpts) -> ApplyResult {
                 "agent-spool" => ("prune-spool", it.bytes, true),
                 "cache" if o.apply => ("prune-cache", cache_pass(it, &cx, true).bytes, true),
                 "cache" => ("prune-cache", it.bytes, true),
+                "dedupe" if o.apply => {
+                    let roots: Vec<std::path::PathBuf> = it.roots.iter().map(Into::into).collect();
+                    ("merge-copies", crate::dedupe::pass(&roots, &cx, true).bytes, true)
+                }
+                "dedupe" => ("merge-copies", it.bytes, true),
                 _ => continue,
             };
             record(

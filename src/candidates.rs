@@ -116,6 +116,9 @@ pub fn project(i: &Inputs) -> (Vec<Cand>, usize, BTreeMap<String, u64>) {
     let home = Path::new(&i.plan.home).to_path_buf();
     let mut raw: Vec<Cand> = vec![];
     for it in &i.plan.items {
+        if it.cat == "dedupe" {
+            continue; // merges files across many dirs; not one path a person deletes or archives
+        }
         let (tier, plan_ok) = if it.cat == "report" && it.why.starts_with("protected") {
             ("protected", false) // the scanner lists protected paths >= 1 GiB so the space is explained
         } else if it.cat == "report" {
