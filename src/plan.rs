@@ -257,6 +257,9 @@ pub struct Item {
     pub why: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheRef>,
+    /// `dedupe`: the cache directories it merges identical files across.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<String>,
 }
 
 /// A worktree diskreap will not touch because it holds work: uncommitted changes or unmerged commits.
@@ -339,7 +342,7 @@ pub struct Ctx<'a> {
 /// Err(reason) = do not touch.
 pub fn check(it: &Item, cx: &Ctx) -> Result<(), String> {
     let p = Path::new(&it.path);
-    if it.cat != "docker" && it.cat != "cache" && it.cat != "tmp" {
+    if it.cat != "docker" && it.cat != "cache" && it.cat != "tmp" && it.cat != "dedupe" {
         if !p.starts_with(cx.home) || p == cx.home {
             return Err("outside $HOME".into());
         }
@@ -558,6 +561,13 @@ pub fn check(it: &Item, cx: &Ctx) -> Result<(), String> {
         "agent-spool" => agent_spool(p, cx),
         "backup" => old_backup(p, cx),
         "offloaded" => offloaded(p, cx),
+        "dedupe" => {
+            pressure(cx.policy)?;
+            if !it.roots.iter().any(|r| Path::new(r).starts_with(cx.home) && Path::new(r).is_dir()) {
+                return Err("no cache directories left".into());
+            }
+            Ok(())
+        }
         _ => Err("report only".into()),
     }
 }
@@ -1278,6 +1288,7 @@ pub fn scan(o: &ScanOpts) -> Plan {
         .filter_map(|c| c.rel.strip_prefix(".cache/"))
         .filter_map(|r| r.split('/').next())
         .collect();
+    let mut dedupe_roots: Vec<PathBuf> = Vec::new();
     for e in std::fs::read_dir(home.join(".cache")).into_iter().flatten().flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
@@ -1291,6 +1302,7 @@ pub fn scan(o: &ScanOpts) -> Plan {
         if st.bytes < 10 << 20 {
             continue;
         }
+        dedupe_roots.push(p.clone());
         let mut it = item("cache", &p, st.bytes, st.used);
         it.cache = Some(CacheRef {
             strat: "whole".into(),
@@ -1355,6 +1367,39 @@ pub fn scan(o: &ScanOpts) -> Plan {
         items.push(it);
     }
     mark("docker");
+    // Identical files across caches (under pressure): app caches inside checkouts that git
+    // ignores and does not track, plus the unknown ~/.cache/<app> dirs gathered above.
+    for f in w.found.iter().filter(|f| f.kind == "app-cache") {
+        let outer = !w.found.iter().any(|o| o.kind == "app-cache" && o.path != f.path && f.path.starts_with(&o.path));
+        let gone = ok_worktrees.iter().any(|wt| f.path.starts_with(wt));
+        if !outer || gone || !mounts::below(&mounts, &f.path).is_empty() {
+            continue;
+        }
+        if let Some(top) = git::toplevel(f.path.parent().unwrap_or(&f.path)) {
+            if git::ignored_untracked(&top, &f.path) {
+                dedupe_roots.push(f.path.clone());
+            }
+        }
+    }
+    if !dedupe_roots.is_empty() {
+        let mut it = item("dedupe", Path::new("dedupe"), 0, 0);
+        it.roots = dedupe_roots.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        verdict(&mut it, &cx);
+        if it.ok {
+            let r = crate::dedupe::pass(&dedupe_roots, &cx, false);
+            it.bytes = r.bytes;
+            it.ok = r.bytes > 0;
+            it.why = format!(
+                "~{} identical file(s) idle > {}d in {} cache dir(s) ({} scanned): merged into one copy (under pressure only)",
+                r.files,
+                policy.build_idle_days,
+                dedupe_roots.len(),
+                r.scanned_files
+            );
+        }
+        items.push(it);
+    }
+    mark("dedupe");
     // Temp entries, top level first. One that is kept because of something inside it is
     // split and its entries judged one by one, down to TMP_MAX_DEPTH: one open file deep in
     // /tmp/claude-<uid> kept 8.7 GiB of dead sessions (zz-tower2, 2026-11).
@@ -1658,6 +1703,7 @@ fn item(cat: &str, p: &Path, bytes: u64, newest: i64) -> Item {
         ok: false,
         why: String::new(),
         cache: None,
+        roots: Vec::new(),
     }
 }
 

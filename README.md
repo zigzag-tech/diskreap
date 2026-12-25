@@ -54,6 +54,7 @@ Every rule here comes from cleaning a real 1.8 TB workstation that hit 100% whil
 | `build-output` | any directory carrying a valid `CACHEDIR.TAG` (the cache-tagging standard Cargo, pip and others use; honored even outside git), `node_modules`, Cargo `target`, `build`†, `.dart_tool`, `.gradle`†, `.next`/`.nuxt`/`.svelte-kit`/`.angular`†, Python venvs (by `pyvenv.cfg`), `Pods`†, `.build`†, `.tox`, `.pytest_cache`, … | git-ignored, no tracked files, idle ≥ 3d (1d critical), project not in use, not referenced by a service | delete |
 | `cache` | pip, uv, npm, pnpm, yarn, bun, cargo, go, gradle, maven, pub, conda pkgs, Playwright, Puppeteer, Chrome/Chromium/Firefox, Hugging Face, ModelScope, torch, Android, Xcode, `~/Library/Caches` | last use (file atime) beyond the horizon; files held open are kept; the tool's own prune where one exists. The Hugging Face hub is judged by its links: a repo with every content file its snapshot links resolve to (so a deduplicating layout with a shared `hub/blobs/` store works), and content no link resolves to goes after 2d idle with its `<name>.<ext>` sidecars | prune |
 | `cache` (unknown app, **under pressure**) | `~/.cache/<app>` with no row in the table above | judged as ONE unit, never file by file (aging a live content store's files breaks its pins): nothing inside used (mtime or file atime) for 3d, nothing in use, not referenced, no socket, no mount | delete the dir |
+| `dedupe` (**under pressure**) | identical files inside caches: app caches in git checkouts that git ignores and does not track (`.cache`, `cache`, `*-cache`), and unknown `~/.cache/<app>` dirs. Render caches copied between worktrees and experiment folders that copy the previous run's outputs are the typical case (39 GiB on one host, where nothing was deletable) | regular files ≥ 1 MiB, ours, same size/owner/mode, unmodified for the build-output horizon (3d low, 1d critical), not open or named by a process, no `.diskreap-keep`, not a database/lock/partial by name, every hard link of the copy among the scanned files; narrowed by the first and last 64 KiB, then every byte compared; the clean re-checks the file right before an atomic swap | copy-on-write clone (btrfs, xfs) or hard link (ext4: a later in-place write through one path changes the other, hence caches only, idle files only, pressure only). Merging changes ctime, never mtime |
 | `offloaded` (**under pressure**) | paths in the offload ledger (below) | current size and newest mtime equal the ledger's, not a git repo, not in use, not referenced | delete |
 | `worktree` | linked git worktrees | clean, merged into the main branch (incl. patch-equivalent), not locked, no stash entry naming the branch, no ignored data except build artifacts, symlinks, files identical to the main checkout's, or directories holding only those, idle ≥ 3d (30d if HEAD is detached; or `worktree_merged_idle_minutes`, below), not in use, not referenced | `git worktree remove` (branch kept) |
 | `backup` (**under pressure**) | backup output in a directory named `*backup*` (any case): dated files with a dump/archive extension there or in its subdirectories (two levels), and dated directories directly in it; grouped into series by name with stamps stripped (`unchain-20261104-043001.dump` → `unchain#dump`; a stamp is a run of digits and `-_.:` with ≥ 8 digits, so `2022` is not one) | older than the newest 3 of its series (only a sibling at least half its size counts as newer, so a job writing stubs cannot push real backups out), idle ≥ 1d, not in use, not referenced; never inside a git repo, an app's own dir (a dot-dir or an install root), or a copy of a home directory (it holds `.bashrc`, `.config`, …) | delete |
@@ -63,10 +64,33 @@ Every rule here comes from cleaning a real 1.8 TB workstation that hit 100% whil
 
 "In use" covers the cwd, executable, open files and mmapped libraries of every process you can inspect, plus the bind-mount sources of running Docker containers and the cwd of every tmux pane. The tmux check matters because sandboxed agents are often non-dumpable, so `/proc/<pid>/cwd` is unreadable even for your own uid. On macOS this comes from `lsof`. If the snapshot can't be taken, everything counts as in use.
 
+## What is filling the disk: `diskreap growth`
+
+```
+$ diskreap growth --since 6h
+/home/u: +9.4G in the last 6.0h (since 6h); free space -9.1G (whole filesystem, now 40.2G)
+
+GREW (most specific directory, depth ≤ 4):
+     +6.6G  /home/u/app/.cache/reconstruction/episode-7  (now 9.0G)
+     +1.2G  /home/u/.codex/sessions
+…
+WRITING NOW (3 s sample of processes you may inspect; sudo for all):
+     9.8M/s   421010  node             /home/u/worktrees/app/render
+```
+
+A snapshot is the size of every directory down to depth 4 (≥ 16 MiB; hard links counted once, other
+mounts skipped), plus free space. `auto` saves one for `$HOME` every hour while it is low and every 6 h
+otherwise (one walk, about 30 s per 200 GB at background priority); `growth` takes a fresh one and
+compares it with the newest snapshot at least `--since` old. A directory whose growth is mostly one
+child's is shown as that child. `status --hook` adds the fastest grower to its low-disk line. Snapshots
+are kept 7 days in `~/.local/state/diskreap/growth/`. `diskreap growth /` sizes the whole filesystem
+(`sudo env DISKREAP_ALLOW_ROOT=1`). Why not ctime scans: they take minutes and count every in-place
+rewrite (a database churning) as growth.
+
 ## Tiers
 
 - **Always safe** (any level, horizons by level): `docker`, `log`, `tmp`, `agent-spool` (fixed horizons), `build-output`, the `cache` table, merged clean `worktree`s.
-- **Safe under pressure** (scan level `low` or `critical` only; at `ok` they say `only under disk pressure`): unknown app caches, `backup`s beyond the newest 3, `offloaded` data.
+- **Safe under pressure** (scan level `low` or `critical` only; at `ok` they say `only under disk pressure`): unknown app caches, `backup`s beyond the newest 3, `offloaded` data, `dedupe`.
 - **Needs a human** (`report`, never removed; `why` names the rule): see the last row above. Dirty/unmerged worktrees are listed under `WORKTREES NEEDING A HUMAN`.
 
 **Offload ledger.** A tool that copies data off-host appends one JSON object per line to `~/.local/state/diskreap/offloaded.jsonl` *after* verifying the copy:

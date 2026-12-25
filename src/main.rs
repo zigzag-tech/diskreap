@@ -5,6 +5,8 @@ mod feedback;
 mod ingress;
 mod instructions;
 mod git;
+mod growth;
+mod dedupe;
 mod hf;
 mod mounts;
 mod plan;
@@ -62,7 +64,7 @@ enum Cmd {
     Clean {
         #[arg(long)]
         apply: bool,
-        /// Only these categories: docker, log, tmp, agent-spool, build-output, cache, offloaded, worktree, backup.
+        /// Only these categories: docker, log, tmp, agent-spool, build-output, cache, offloaded, worktree, backup, dedupe.
         #[arg(long = "category", short = 'c')]
         categories: Vec<String>,
         /// Print one JSON result (actions, estimates, measured df gain).
@@ -97,6 +99,22 @@ enum Cmd {
     /// decisions and comments, confirmed delete/archive, and the rules they teach.
     /// Runs until stopped (a user service: deploy/diskreap-serve.*).
     Serve,
+    /// What is filling the disk: directory growth since an earlier snapshot (saved by
+    /// `auto`), most specific directory first, plus the processes writing right now.
+    Growth {
+        /// Root to compare (default $HOME; `/` needs sudo env DISKREAP_ALLOW_ROOT=1).
+        path: Option<PathBuf>,
+        /// Compare with the newest snapshot at least this old: 30m, 6h, 2d.
+        #[arg(long, default_value = "6h")]
+        since: String,
+        #[arg(long, default_value_t = 15)]
+        top: usize,
+        /// Skip the 3 s write sample.
+        #[arg(long)]
+        no_procs: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Hang-proof `du`: sizes of PATH's subdirectories, skipping other mounts.
     Du {
         path: Option<PathBuf>,
@@ -208,6 +226,14 @@ fn main() {
             min_level,
         } => auto(dry_run, force, min_level),
         Cmd::Serve => serve::run(),
+        Cmd::Growth { path, since, top, no_procs, json } => {
+            let Some(secs) = growth::parse_span(&since) else {
+                eprintln!("--since takes 30m, 6h or 2d");
+                std::process::exit(2);
+            };
+            let root = path.map(|p| platform::canon(&p)).unwrap_or_else(home);
+            growth::run(root, secs, top, !no_procs, json)
+        }
         Cmd::Du { path, depth, top } => du(path.unwrap_or_else(home), depth, top),
     }
 }
@@ -257,6 +283,11 @@ fn status(hook: bool, json: bool) {
                 util::hostname(),
                 f.path
             );
+        }
+        if fss.iter().any(|f| f.level != Level::Ok) {
+            if let Some(l) = growth::hook_line(&home()) {
+                println!("{l}");
+            }
         }
         return;
     }
@@ -317,6 +348,11 @@ fn auto(dry_run: bool, force: bool, min_level: Level) {
     );
     if !dry_run && home_lvl != Level::Critical {
         clear_marker();
+    }
+    // Growth history for `diskreap growth` and the session hook: every run while $HOME is
+    // under pressure, every few hours otherwise (one hang-proof walk, ~30 s per 200 GB).
+    if !dry_run && growth::due(&home(), home_lvl != Level::Ok) {
+        growth::save(&growth::take(&home()));
     }
     // Below the operator floor (min_free_gib) `auto` acts at `low` even under
     // `--min-level critical`: that is the point of setting a floor above the built-in thresholds.
@@ -472,6 +508,7 @@ fn print_plan(p: &Plan, verbose: bool) {
         "offloaded",
         "worktree",
         "backup",
+        "dedupe",
         "report",
     ] {
         if !cats.contains(&cat) || !seen.insert(cat) {

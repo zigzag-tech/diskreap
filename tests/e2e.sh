@@ -2,6 +2,9 @@
 # End-to-end: build a throwaway $HOME with real git repos/worktrees and check
 # every verdict, then apply and check what is gone and what survived.
 #   tests/e2e.sh [path/to/diskreap]
+# Run it on a host without an on-access file scanner: Tencent Cloud's YunJing (YDService, fanotify)
+# reads every new file within a second, which resets the atime the idle/last-use checks age by, so
+# those checks fail at random there (zz-tower2, 2026-12-25). `ls -l /proc/*/fd | grep fanotify` finds one.
 set -euo pipefail
 
 B="${1:-$(cd "$(dirname "$0")/.." && pwd)/target/release/diskreap}"
@@ -312,6 +315,42 @@ mkdir -p "$H/.config/diskreap" && echo '{"min_free_gib": 100000000}' >"$H/.confi
 rm "$H/.config/diskreap/config.json"
 rc=0; DISKREAP_MIN_FREE_GIB=lots "$B" status >/dev/null 2>&1 || rc=$?
 [ "$rc" = 2 ] && echo "ok    malformed min_free_gib exits 2" || { echo "FAIL  malformed floor rc=$rc"; fail=1; }
+# dedupe (under pressure): identical idle files in ignored app caches of checkouts and in unknown
+# ~/.cache/<app> dirs become one copy; differing, fresh, database, held and kept files do not.
+for r in dd dd2; do git init -q -b main "$H/$r"; (cd "$H/$r" && echo '.cache/' >.gitignore && git add . && git commit -qm i); done
+C="$H/dd/.cache"
+big "$C/a/x.bin" 2M
+for f in b/x.bin d/fresh.bin e/state.db f/held.bin k/keep.bin; do mkdir -p "$(dirname "$C/$f")"; cp "$C/a/x.bin" "$C/$f"; done
+touch "$C/k/.diskreap-keep"
+cp "$C/a/x.bin" "$C/c/y.bin" 2>/dev/null || { mkdir -p "$C/c"; cp "$C/a/x.bin" "$C/c/y.bin"; }
+printf 'Z' | dd of="$C/c/y.bin" bs=1 seek=1000000 conv=notrunc status=none   # differs only mid-file
+mkdir -p "$H/dd2/.cache" "$H/.cache/ddapp"; cp "$C/a/x.bin" "$H/dd2/.cache/z.bin"; cp "$C/a/x.bin" "$H/.cache/ddapp/u.bin"
+big "$H/.cache/ddapp/filler" 9M
+find "$H/dd" "$H/dd2" "$H/.cache/ddapp" -exec touch -h -m -d '10 days ago' {} +
+touch "$C/d/fresh.bin"
+sleep 600 <"$C/f/held.bin" &
+sleep 0.3
+ino() { stat -c %i "$1"; }
+DISKREAP_DEBUG=1 "$B" scan --level ok --json >"$T/dd-ok.json" 2>/dev/null
+[ "$(jq -r '.items[] | select(.cat=="dedupe") | .why' "$T/dd-ok.json")" = "only under disk pressure (level low/critical)" ] && echo "ok    dedupe waits for pressure" || { echo "FAIL  dedupe at level ok"; fail=1; }
+DISKREAP_DEBUG=1 "$B" scan --level low --json >"$T/dd.json" 2>/dev/null
+jq -e '.items[] | select(.cat=="dedupe") | .ok and .bytes >= 3*2097152' "$T/dd.json" >/dev/null && echo "ok    dedupe planned (3 copies of one file)" || { echo "FAIL  dedupe plan: $(jq -c '.items[] | select(.cat=="dedupe")' "$T/dd.json")"; fail=1; }
+"$B" clean --apply -c dedupe >"$T/dd.out" 2>&1
+k=$(ino "$C/a/x.bin")
+for f in "$C/b/x.bin" "$H/dd2/.cache/z.bin" "$H/.cache/ddapp/u.bin"; do
+  [ "$(ino "$f")" = "$k" ] && cmp -s "$f" "$C/e/state.db" && echo "ok    merged: ${f#$H/}" || { echo "FAIL  not merged: ${f#$H/}"; fail=1; }
+done
+for f in c/y.bin d/fresh.bin e/state.db f/held.bin k/keep.bin; do
+  [ "$(ino "$C/$f")" != "$k" ] && echo "ok    kept separate: $f" || { echo "FAIL  merged: $f"; fail=1; }
+done
+ls -a "$C/b" | grep -q diskreap-dedupe && { echo "FAIL  temp name left behind"; fail=1; } || echo "ok    no temp names left"
+DISKREAP_DEBUG=1 "$B" scan --level low --json >"$T/dd2.json" 2>/dev/null
+[ "$(jq -r '[.items[] | select(.cat=="dedupe" and .ok)] | length' "$T/dd2.json")" = 0 ] && echo "ok    nothing left to merge on the next scan" || { echo "FAIL  dedupe not idempotent"; fail=1; }
+# growth: a first run saves a snapshot; a second compares and names the directory that grew.
+"$B" growth --no-procs >/dev/null
+huge "$H/grow/here/big" 300M
+o=$("$B" growth --since 0m --no-procs --json)
+jq -e --arg p "$H/grow/here" '.grew[0].path == $p and .grew[0].delta >= 300*1048576' <<<"$o" >/dev/null && echo "ok    growth names the grown directory" || { echo "FAIL  growth: $o"; fail=1; }
 # Still critical after the safe cleanup: marker + exit 3; cleared once space is fine. An empty PATH
 # keeps auto away from this machine's docker; DISKREAP_TEST_AVAIL_BYTES fakes the free space.
 M="$T/state/needs-supervision.json"
