@@ -4,7 +4,7 @@ description: >-
   Free disk space safely with `diskreap` — a hang-proof scanner plus a categorized, re-verifying
   cleaner. Use when a disk is low/full ("No space left on device", ENOSPC, builds failing on
   write, a session hook says DISK LOW/CRITICAL), when asked to "clean up disk", "free space",
-  "what's using my disk", "why is the disk full", or before writing large outputs on a nearly
+  "what's using my disk", "why is the disk full", "what is writing / filling the disk", or before writing large outputs on a nearly
   full machine. Two stages — scan (quick or full, read-only) → clean (dry run, then --apply).
 ---
 
@@ -27,6 +27,7 @@ If `diskreap` is not installed: `cargo install --git https://github.com/zigzag-t
 | `diskreap scan` | **quick**: candidates down to depth 6, only candidates are sized | seconds |
 | `diskreap scan --full` | **complete**: every file sized, deep candidates, largest dirs, cold-data report | ~30 s per TB on NVMe |
 | `diskreap du [PATH] --depth N` | hang-proof `du` replacement | like `--full`, one tree |
+| `diskreap growth [--since 6h]` | **what is filling it**: directories that grew since an earlier snapshot (the hourly `auto` saves them), most specific first, plus processes writing now | one walk (~30 s per 200 GB) + 3 s sample |
 
 Start with the quick scan. Run `--full` when the quick result is not enough, when
 you need to know *where* the space is, or when looking for cold data. Add `-v`
@@ -114,7 +115,8 @@ candidate. Use it for anything expensive to rebuild that a rule would otherwise 
 ## Workflow for an agent
 
 1. `diskreap status` — level and free space.
-2. `diskreap scan` → summarize the categories and totals for the user.
+2. `diskreap scan` → summarize the categories and totals for the user. If space keeps
+   dropping, `diskreap growth` names where it goes; do not hand-roll `find -cmin` scans.
 3. If the user asked to clean (or the disk is critical and you are blocked):
    `diskreap clean` (show the dry run), then `diskreap clean --apply`.
 4. If still low: `diskreap scan --full -v`, then present the REPORT ONLY and
