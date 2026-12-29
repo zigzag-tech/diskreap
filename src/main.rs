@@ -134,6 +134,7 @@ fn main() {
         std::process::exit(2);
     }
     platform::background();
+    platform::no_downloads();
     match Cli::parse().cmd {
         Cmd::Status { hook, json } => status(hook, json),
         Cmd::Scan {
