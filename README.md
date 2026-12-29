@@ -65,6 +65,8 @@ Every rule here comes from cleaning a real 1.8 TB workstation that hit 100% whil
 
 "In use" covers the cwd, executable, open files and mmapped libraries of every process you can inspect, plus the bind-mount sources of running Docker containers and the cwd of every tmux pane. The tmux check matters because sandboxed agents are often non-dumpable, so `/proc/<pid>/cwd` is unreadable even for your own uid. On macOS this comes from `lsof`. If the snapshot can't be taken, everything counts as in use.
 
+On macOS, iCloud items that are not downloaded are never fetched: they take no local space, and opening one can block forever.
+
 ## What is filling the disk: `diskreap growth`
 
 ```

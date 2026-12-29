@@ -91,6 +91,23 @@ mod imp {
             }
         }
     }
+    /// Never download on open. An iCloud item that is not on this disk ("dataless") blocks
+    /// `open` until its content arrives, which can be never: one such folder held the hourly
+    /// run, and its lock, for three days (2026-12-29). With this it is read as it is, using no
+    /// local space. Every call and every git child is covered; best effort like `background`.
+    pub fn no_downloads() {
+        #[cfg(target_os = "macos")]
+        {
+            extern "C" {
+                fn setiopolicy_np(iotype: libc::c_int, scope: libc::c_int, policy: libc::c_int) -> libc::c_int;
+            }
+            // IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES = 3, IOPOL_SCOPE_PROCESS = 0,
+            // IOPOL_MATERIALIZE_DATALESS_FILES_OFF = 1.
+            if unsafe { setiopolicy_np(3, 0, 1) } != 0 {
+                eprintln!("diskreap: iCloud items may be downloaded: {}", std::io::Error::last_os_error());
+            }
+        }
+    }
     /// Directories: u+rwx so they can be listed and emptied (sealed release
     /// copies are chmod a-w). Files need nothing on Unix.
     pub fn make_removable(p: &Path, m: &Metadata) -> std::io::Result<()> {
@@ -178,6 +195,7 @@ mod imp {
         false
     }
     pub fn background() {}
+    pub fn no_downloads() {}
     /// Read-only attribute blocks deletion of files on Windows.
     pub fn make_removable(p: &Path, m: &Metadata) -> std::io::Result<()> {
         let mut perm = m.permissions();
