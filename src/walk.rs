@@ -84,6 +84,8 @@ pub struct WalkResult {
     pub found: Vec<Found>,
     pub files: Vec<FileHit>,
     pub kept: Vec<PathBuf>,
+    /// Symlinks met outside pruned directories (links.rs reads them).
+    pub symlinks: Vec<PathBuf>,
     pub skipped_mounts: Vec<PathBuf>,
     pub stalled: Vec<PathBuf>,
     pub errors: u64,
@@ -117,6 +119,7 @@ struct Collected {
     found: Vec<(PathBuf, &'static str, Arc<Acc>, bool)>,
     files: Vec<FileHit>,
     kept: Vec<PathBuf>,
+    symlinks: Vec<PathBuf>,
     skipped: Vec<PathBuf>,
 }
 
@@ -255,6 +258,7 @@ pub fn walk(opts: Opts, cls: Box<dyn Classify>) -> WalkResult {
             .collect(),
         files: out.files,
         kept: out.kept,
+        symlinks: out.symlinks,
         skipped_mounts: out.skipped,
         stalled,
         errors: sh.errors.load(Relaxed),
@@ -341,6 +345,9 @@ fn process(sh: &Shared, item: Item) {
 
     let mut children = Vec::new();
     for (name, path, ft) in ents {
+        if detect && ft.is_symlink() {
+            sh.out.lock().unwrap().symlinks.push(path.clone());
+        }
         if ft.is_dir() {
             if sh.skip.contains(&path) {
                 sh.out.lock().unwrap().skipped.push(path);

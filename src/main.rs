@@ -8,6 +8,7 @@ mod git;
 mod growth;
 mod dedupe;
 mod hf;
+mod links;
 mod mounts;
 mod plan;
 mod platform;

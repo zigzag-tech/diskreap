@@ -71,6 +71,19 @@ printf '{"dependencies":{"@hub/p":"file:../hubc/packages/p"}}\n' >"$H/srvapp/pac
 printf '[Service]\nWorkingDirectory=%s/srvapp\nExecStart=/usr/bin/node server.js\n' "$H" >"$H/.config/systemd/user/srvapp.service"
 ln -s "$H/libc/packages/p" "$H/liveapp/node_modules/@s/p"
 
+# Regression 2026-12-29: a pinned checkout other checkouts mount by a plain symlink. It is as live
+# as its liveliest user (pinlive: a user active just now; pinrun: a user a process is in), and
+# prunable again once its users are idle (pinidle). A linked-to worktree is never removed.
+for r in pinlive pinrun pinidle useractive userrun useridle; do
+  git init -q -b main "$H/$r"; mkdir -p "$H/$r/packages/m"; echo '{}' >"$H/$r/packages/m/package.json"
+  (cd "$H/$r" && printf 'node_modules/\npackages/pin*\n' >.gitignore && git add . && git commit -qm i)
+done
+for r in pinlive pinrun pinidle; do big "$H/$r/packages/m/node_modules/ws/big" 12M; done
+ln -s "$H/pinlive" "$H/useractive/packages/pin"
+ln -s ../../pinrun "$H/userrun/packages/pin"          # relative
+ln -s "$H/pinidle" "$H/useridle/packages/pin"
+(cd "$H/repo" && wt wt-linked); ln -s "$H/wt-linked" "$H/useridle/packages/pinwt"
+
 mkdir -p "$H/plain/node_modules" && big "$H/plain/node_modules/f" 12M
 # An exported (non-git) Cargo tree: target/ declares itself a cache via CACHEDIR.TAG.
 big "$H/exported/daemon/target/release/big" 12M
@@ -142,6 +155,7 @@ chmod -R a-w "$H/repo/artifacts/run1/hub"
 touch -a "$H/.cache/huggingface/hub/models--new/w"
 touch -d '2 days ago' "$A/tool-output/call_new.txt"; touch -d '10 days ago' "$A/model-choices-1.json"; touch -d '3 days ago' "$A/model-choices-2.json"
 touch "$H/active/.git/index"   # someone ran git there just now
+touch "$H/useractive/.git/index"
 for d in 1 2 3 4 5; do touch -d "$((11 - d)) days ago" "$H/db-backups/host1/unchain-2026110$d-043001.dump"; done
 touch -d '10 days ago' "$H/db-backups/stubs/site-20261101.tar"
 find "$H/my-backup" "$H/home-backup" -exec touch -d '40 days ago' {} +
@@ -169,6 +183,7 @@ sleep 600 <"$T/tmp/deep/a/b/c/live" &
 sleep 600 <"$H/.cache/liveapp/pins/blob" &
 bash -c 'sleep 600; :' x "--import=$T/tmp/sess2/mod/x.mjs" &
 (cd "$H/liveapp" && exec sleep 600) &   # only its cwd is held   # `; :` stops bash exec-ing sleep (losing argv)
+(cd "$H/userrun" && exec sleep 600) &
 sleep 0.5
 DISKREAP_DEBUG=1 "$B" scan --level low --json >"$T/plan.json" 2>"$T/scan.err"
 v() { local p="$1"; [[ "$p" == /* ]] || p="$H/$p"; jq -r --arg p "$p" '.items[] | select(.path==$p) | if .ok then "ok" else "skip: " + .why end' "${PLAN:-$T/plan.json}"; }
@@ -196,6 +211,10 @@ expect wt-recent "skip: active"   # no worktree_merged_idle_minutes configured: 
 expect svc/venv "skip: project referenced by"
 expect hubc/packages/p/node_modules "skip: project referenced by a local dependency of $H/srvapp"
 expect libc/packages/p/node_modules "skip: project referenced by a local dependency of $H/liveapp"
+expect pinlive/packages/m/node_modules "skip: project linked from $H/useractive, active"
+expect pinrun/packages/m/node_modules "skip: project linked from $H/userrun, in use"
+expect pinidle/packages/m/node_modules ok
+expect wt-linked "skip: linked from $H/useridle"
 expect plain/node_modules "skip: no project manifest"
 expect .local/share/uv/tools/ytdl "skip: inside an installation root"
 expect apps/tool/venv "skip: no project manifest"
@@ -259,6 +278,7 @@ kept wt-stashed
 kept wt-envdiff/.env
 kept svc/venv
 kept hubc/packages/p/node_modules; kept libc/packages/p/node_modules
+kept pinlive/packages/m/node_modules; kept pinrun/packages/m/node_modules; gone pinidle/packages/m/node_modules; kept wt-linked
 kept .local/share/uv/tools/ytdl
 kept apps/tool/venv
 kept active/target
