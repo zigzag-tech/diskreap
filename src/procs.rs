@@ -272,6 +272,8 @@ mod tests {
 pub struct Refs {
     /// (referenced path, file that references it)
     refs: Vec<(PathBuf, String)>,
+    /// (checkout, checkout it links into): links.rs, from the scan's walk.
+    pub links: Vec<(PathBuf, PathBuf)>,
 }
 
 impl Refs {
@@ -747,7 +749,7 @@ mod protect_tests {
         .unwrap();
         let mut out = Vec::new();
         collect_keyed(&doc, &["sourceRoot"], "cfg", &mut out);
-        let r = Refs { refs: out };
+        let r = Refs { refs: out, ..Default::default() };
         assert!(r.within(Path::new("/w/a")).is_some());
         assert!(r.within(Path::new("/w")).is_some(), "a parent of a protected path is protected too");
         assert!(r.within(Path::new("/w/b")).is_none());

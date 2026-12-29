@@ -481,7 +481,8 @@ pub fn apply(plan: &Plan, o: &ApplyOpts) -> ApplyResult {
     let home = Path::new(&plan.home).to_path_buf();
     let mounts = mounts::list();
     let inuse = InUse::snapshot();
-    let refs = Refs::collect(&home, &inuse);
+    let mut refs = Refs::collect(&home, &inuse);
+    refs.links = plan.links.clone();
     // Operator protections are read live: editing the config between scan and clean applies.
     let policy = plan.policy.clone().with_operator_config();
     let cx = Ctx {

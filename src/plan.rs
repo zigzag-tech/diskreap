@@ -300,6 +300,9 @@ pub struct Plan {
     #[serde(default)]
     pub phase_secs: Vec<(String, f64)>,
     pub items: Vec<Item>,
+    /// (checkout, checkout it symlinks into): stage 2 re-checks against these.
+    #[serde(default)]
+    pub links: Vec<(PathBuf, PathBuf)>,
     /// Dirty or unmerged worktrees (scan only): never deleted, listed so a human decides.
     #[serde(default)]
     pub review: Vec<ReviewWt>,
@@ -426,6 +429,17 @@ pub fn check(it: &Item, cx: &Ctx) -> Result<(), String> {
             }
             let last = it.newest.max(git::activity(&top)).max(util::mtime_of(p));
             idle(t, last, cx.policy.build_idle_days)?;
+            // A checkout others link to is as live as the liveliest of them.
+            for u in crate::links::users(&cx.refs.links, &top) {
+                let from = format!("project linked from {}", u.display());
+                if let Some(h) = cx.inuse.under(u) {
+                    return Err(format!("{from}, in use ({})", h.display()));
+                }
+                if let Some(src) = cx.refs.within(u) {
+                    return Err(format!("{from}, referenced by {src}"));
+                }
+                idle(t, git::activity(u), cx.policy.build_idle_days).map_err(|e| format!("{from}, {e}"))?;
+            }
             if !git::ignored_untracked(&top, p) {
                 return Err("not git-ignored, or contains tracked files".into());
             }
@@ -441,6 +455,11 @@ pub fn check(it: &Item, cx: &Ctx) -> Result<(), String> {
             }
             if let Some(src) = cx.refs.within(p) {
                 return Err(format!("referenced by {src}"));
+            }
+            // Removing it would leave the link dangling, however idle its user is.
+            let real = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            if let Some(u) = crate::links::users(&cx.refs.links, &real).first() {
+                return Err(format!("linked from {}", u.display()));
             }
             if !gitdir.exists() {
                 // Its admin dir was pruned or belongs to a deleted clone: git can no
@@ -1150,7 +1169,8 @@ pub fn scan(o: &ScanOpts) -> Plan {
     );
     mark("walk");
     let inuse = InUse::snapshot();
-    let refs = Refs::collect(&home, &inuse);
+    let mut refs = Refs::collect(&home, &inuse);
+    refs.links = crate::links::edges(&w.symlinks, &mounts);
     let cx = Ctx {
         tmp_idle_days: tmp_idle_days(o.level),
         ram_tmp_idle_hours: ram_tmp_idle_hours(o.level),
@@ -1576,6 +1596,7 @@ pub fn scan(o: &ScanOpts) -> Plan {
         scan_secs: started.elapsed().as_secs_f64(),
         phase_secs: phases,
         items,
+        links: refs.links.clone(),
         review,
         top,
         stalled: s(&w.stalled),
