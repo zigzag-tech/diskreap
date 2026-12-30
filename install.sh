@@ -39,6 +39,26 @@ else
 fi
 echo "installed $bin"
 
+# macOS ties a privacy approval (Full Disk Access) to the signature. An unsigned build has a new
+# one every time, so each update would lose the approval; a Developer ID keeps it.
+if [ "$(uname -s)" = Darwin ]; then
+  id="${DISKREAP_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/Developer ID Application/ {print $2; exit}')}"
+  if [ -z "$id" ]; then
+    echo "note: no Developer ID here; Full Disk Access must be granted again after every update"
+  elif [ "$id" != - ]; then
+    sign=(codesign --force --timestamp=none --identifier io.github.diskreap --sign "$id" "$bin")
+    # Over SSH the keychain only answers in the logged-in user's session.
+    [ -z "${SSH_CONNECTION:-}" ] || sign=(sudo -n launchctl asuser "$(id -u)" sudo -n -u "$(id -un)" "${sign[@]}")
+    # A keychain prompt nobody sees would wait forever.
+    "${sign[@]}" & pid=$!
+    for _ in $(seq 60); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" && codesign --verify --strict "$bin" ||
+      { echo "signing $bin failed (DISKREAP_SIGN_IDENTITY=- installs it unsigned)" >&2; exit 1; }
+    echo "signed $bin"
+  fi
+fi
+
 # Agent skill: link into every agent skill dir that exists.
 for d in "$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.agents/skills"; do
   [ -d "$d" ] || continue

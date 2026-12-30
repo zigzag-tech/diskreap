@@ -49,6 +49,36 @@ pub fn canon(p: &Path) -> PathBuf {
     c
 }
 
+/// The OS never answered an open and diskreap gave up on it (`open`), or macOS privacy
+/// protection refused it (EPERM; an ordinary permission failure is EACCES). Unlike "absent",
+/// this says nothing about what the file holds.
+pub fn blocked(e: &std::io::Error) -> bool {
+    let c = e.raw_os_error();
+    cfg!(unix) && (c == Some(EINTR) || (cfg!(target_os = "macos") && c == Some(1)))
+}
+const EINTR: i32 = 4;
+
+/// Open a file for reading, giving up when the OS will not answer. macOS holds an open that
+/// needs a privacy approval (a removable volume, Documents) for some seconds and then
+/// interrupts it; `File::open` retries that forever, and the hourly run hung on one file
+/// for hours, holding its lock (2026-12-29). One such wait is enough: the rest of
+/// that disk (on home's own disk: that folder) is then refused at once for ten minutes.
+pub fn open(p: &Path) -> std::io::Result<std::fs::File> {
+    open_with(p, 0)
+}
+
+pub fn read_to_string(p: &Path) -> std::io::Result<String> {
+    let mut s = String::new();
+    std::io::Read::read_to_string(&mut open(p)?, &mut s)?;
+    Ok(s)
+}
+
+pub fn read(p: &Path) -> std::io::Result<Vec<u8>> {
+    let mut v = Vec::new();
+    std::io::Read::read_to_end(&mut open(p)?, &mut v)?;
+    Ok(v)
+}
+
 #[cfg(unix)]
 mod imp {
     use super::*;
@@ -90,6 +120,72 @@ mod imp {
                 libc::syscall(libc::SYS_ioprio_set, 1, 0, 3 << 13);
             }
         }
+    }
+    /// Run one open of `p`, giving up as `open` describes. `folder`: what else is refused
+    /// with it on home's own disk (elsewhere the whole disk is).
+    fn answered<T>(p: &Path, folder: Option<&Path>, mut call: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+        static GIVEN_UP: Mutex<Vec<(u64, Option<PathBuf>, Instant)>> = Mutex::new(Vec::new());
+        let gave_up = || std::io::Error::from_raw_os_error(libc::EINTR);
+        let area = || {
+            let d = std::fs::metadata(p).ok()?.dev();
+            let on_home = std::fs::metadata(home()).is_ok_and(|h| h.dev() == d);
+            Some((d, if on_home { folder.map(Path::to_path_buf) } else { None }))
+        };
+        {
+            let mut g = GIVEN_UP.lock().unwrap();
+            g.retain(|x| x.2.elapsed() < Duration::from_secs(600));
+            let known = !g.is_empty();
+            drop(g); // stat outside the lock: the walk's threads share it
+            if known {
+                if let Some((d, f)) = area() {
+                    if GIVEN_UP.lock().unwrap().iter().any(|x| x.0 == d && x.1 == f) {
+                        return Err(gave_up());
+                    }
+                }
+            }
+        }
+        let start = Instant::now();
+        loop {
+            let e = match call() {
+                Err(e) if e.raw_os_error() == Some(libc::EINTR) => e,
+                r => return r,
+            };
+            // A stray signal interrupts at once; the OS giving up takes seconds.
+            if start.elapsed() >= Duration::from_secs(1) {
+                // An hourly run without the approval meets hundreds of private folders.
+                static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                match SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                    0..=2 => eprintln!("diskreap: gave up opening {}: the system did not answer{}", p.display(),
+                        if cfg!(target_os = "macos") { " (privacy approval pending? add diskreap to Full Disk Access)" } else { "" }),
+                    3 => eprintln!("diskreap: more places did not answer; not listing them"),
+                    _ => {}
+                }
+                if let Some((d, f)) = area() {
+                    GIVEN_UP.lock().unwrap().push((d, f, Instant::now()));
+                }
+                return Err(e);
+            }
+        }
+    }
+    /// `open` with extra flags (O_NOATIME).
+    pub fn open_with(p: &Path, flags: i32) -> std::io::Result<std::fs::File> {
+        use std::os::unix::{ffi::OsStrExt, io::FromRawFd};
+        let c = std::ffi::CString::new(p.as_os_str().as_bytes())?;
+        answered(p, p.parent(), || {
+            // SAFETY: `c` is NUL-terminated and outlives the call; the fd is ours alone.
+            let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC | flags) };
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+        })
+    }
+    /// List a directory, giving up like `open`.
+    pub fn read_dir(p: impl AsRef<Path>) -> std::io::Result<std::fs::ReadDir> {
+        let p = p.as_ref();
+        answered(p, Some(p), || std::fs::read_dir(p))
     }
     /// Never download on open. An iCloud item that is not on this disk ("dataless") blocks
     /// `open` until its content arrives, which can be never: one such folder held the hourly
@@ -158,6 +254,12 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::*;
+    pub fn open_with(p: &Path, _flags: i32) -> std::io::Result<std::fs::File> {
+        std::fs::File::open(p)
+    }
+    pub fn read_dir(p: impl AsRef<Path>) -> std::io::Result<std::fs::ReadDir> {
+        std::fs::read_dir(p)
+    }
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -222,3 +324,47 @@ mod imp {
 }
 
 pub use imp::*;
+
+#[cfg(all(test, unix))]
+mod open_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// A real open that never completes (a FIFO without a writer), interrupted every 300 ms.
+    #[test]
+    fn an_open_the_system_never_answers_is_given_up() {
+        extern "C" fn nop(_: libc::c_int) {}
+        let d = std::env::temp_dir().join(format!("dr-blocked-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("fifo");
+        let c = std::ffi::CString::new(f.to_str().unwrap()).unwrap();
+        std::fs::write(d.join("plain"), "x").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = unsafe {
+            assert_eq!(libc::mkfifo(c.as_ptr(), 0o600), 0);
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = nop as *const () as usize; // no SA_RESTART: open returns EINTR
+            assert_eq!(libc::sigaction(libc::SIGUSR1, &sa, std::ptr::null_mut()), 0);
+            libc::pthread_self() as usize
+        };
+        let pinger = std::thread::spawn(move || {
+            while rx.recv_timeout(Duration::from_millis(300)).is_err() {
+                unsafe { libc::pthread_kill(t as libc::pthread_t, libc::SIGUSR1) };
+            }
+        });
+        let s = Instant::now();
+        let e = open(&f).unwrap_err();
+        tx.send(()).unwrap();
+        pinger.join().unwrap();
+        assert!(blocked(&e), "{e}");
+        assert!(s.elapsed() >= Duration::from_secs(1), "a stray signal alone is not a refusal");
+        // The same area is refused at once, without waiting again; elsewhere still opens.
+        let s = Instant::now();
+        assert!(blocked(&open(&d.join("plain")).unwrap_err()));
+        assert!(s.elapsed() < Duration::from_millis(200));
+        assert!(blocked(&read_dir(&d).unwrap_err()), "nor is it listed");
+        assert!(!blocked(&open(Path::new("/nonexistent/x")).unwrap_err()), "absent is not blocked");
+        assert!(open(Path::new("/dev/null")).is_ok());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}

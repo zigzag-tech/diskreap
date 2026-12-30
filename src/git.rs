@@ -4,7 +4,32 @@ use std::time::Duration;
 
 const T: Duration = Duration::from_secs(60);
 
+/// The nearest directory at or above `dir` holding a `.git`.
+fn repo_dir(dir: &Path) -> Option<&Path> {
+    dir.ancestors().find(|a| a.join(".git").symlink_metadata().is_ok())
+}
+
+/// False when the system will not open the repository's own files. git retries such an open
+/// until `T` kills it, a minute for every question asked about every worktree of that repo.
+fn readable(dir: &Path) -> bool {
+    let Some(top) = repo_dir(dir) else { return true };
+    let dot = top.join(".git");
+    let head = if dot.is_dir() {
+        dot.join("HEAD")
+    } else {
+        match crate::platform::read_to_string(&dot) {
+            Ok(s) => top.join(s.trim().strip_prefix("gitdir:").unwrap_or("").trim()).join("HEAD"),
+            Err(e) => return !crate::platform::blocked(&e),
+        }
+    };
+    !crate::platform::open(&head).is_err_and(|e| crate::platform::blocked(&e))
+}
+
+/// `None`: git could not answer. Never read that as an answer.
 fn git(dir: &Path, args: &[&str]) -> Option<crate::util::Out> {
+    if !readable(dir) {
+        return None;
+    }
     // --no-optional-locks: our own `git status` must not refresh the index —
     // that would bump its mtime and make every worktree we inspect look active.
     let mut a = vec!["git", "--no-optional-locks", "-C"];
@@ -22,7 +47,11 @@ fn line(dir: &Path, args: &[&str]) -> Option<String> {
 }
 
 pub fn toplevel(dir: &Path) -> Option<PathBuf> {
-    line(dir, &["rev-parse", "--show-toplevel"]).map(PathBuf::from)
+    match git(dir, &["rev-parse", "--show-toplevel"]) {
+        Some(o) => Some(o.stdout.trim()).filter(|s| o.ok && !s.is_empty()).map(PathBuf::from),
+        // No answer is not "outside any repo": that would skip the checks a repo gets.
+        None => repo_dir(dir).map(Path::to_path_buf),
+    }
 }
 
 /// Ignored by .gitignore AND containing no tracked file.
@@ -82,7 +111,7 @@ pub fn activity(dir: &Path) -> i64 {
 
 /// The gitdir a `.git` FILE points to, if it is a linked worktree (not a submodule).
 pub fn linked_worktree_gitdir(wt: &Path) -> Option<PathBuf> {
-    let s = std::fs::read_to_string(wt.join(".git")).ok()?;
+    let s = crate::platform::read_to_string(&wt.join(".git")).ok()?;
     let gd = s.trim().strip_prefix("gitdir:")?.trim();
     let gd = if Path::new(gd).is_absolute() {
         PathBuf::from(gd)
@@ -289,7 +318,7 @@ fn ignored_loss(wt: &Path, main: &Path, rel: &Path, budget: &mut usize) -> Optio
     }
     let shown = rel.to_string_lossy().into_owned();
     if md.is_file() {
-        if let (Ok(a), Ok(b)) = (std::fs::read(&p), std::fs::read(main.join(rel))) {
+        if let (Ok(a), Ok(b)) = (crate::platform::read(&p), crate::platform::read(&main.join(rel))) {
             if a == b {
                 return None;
             }
@@ -299,7 +328,7 @@ fn ignored_loss(wt: &Path, main: &Path, rel: &Path, budget: &mut usize) -> Optio
     if !md.is_dir() {
         return Some(shown);
     }
-    let Ok(rd) = std::fs::read_dir(&p) else {
+    let Ok(rd) = crate::platform::read_dir(&p) else {
         return Some(shown);
     };
     for e in rd.flatten() {

@@ -73,7 +73,11 @@ pub fn git_checkout_within(p: &Path) -> Option<PathBuf> {
         if dir.join(".git").exists() {
             return Some(dir);
         }
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let rd = match crate::platform::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) if crate::platform::blocked(&e) => return Some(dir),
+            Err(_) => continue,
+        };
         for e in rd.flatten() {
             seen += 1;
             if seen > 20_000 {

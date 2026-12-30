@@ -54,7 +54,7 @@ fn is_session_id(name: &str) -> bool {
 }
 
 fn entries(d: &Path) -> Vec<(String, PathBuf, std::fs::Metadata)> {
-    std::fs::read_dir(d)
+    crate::platform::read_dir(d)
         .into_iter()
         .flatten()
         .flatten()

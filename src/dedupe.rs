@@ -98,7 +98,7 @@ fn collect(roots: &[PathBuf], cx: &Ctx, idle_days: i64) -> BTreeMap<(u64, u64), 
             if d.join(".diskreap-keep").exists() {
                 continue;
             }
-            for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            for e in crate::platform::read_dir(&d).into_iter().flatten().flatten() {
                 let p = e.path();
                 let Ok(m) = fs::symlink_metadata(&p) else { continue };
                 if m.is_dir() {
@@ -140,12 +140,11 @@ fn collect(roots: &[PathBuf], cx: &Ctx, idle_days: i64) -> BTreeMap<(u64, u64), 
 fn open_noatime(p: &Path) -> std::io::Result<fs::File> {
     #[cfg(target_os = "linux")]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        if let Ok(f) = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOATIME).open(p) {
+        if let Ok(f) = platform::open_with(p, libc::O_NOATIME) {
             return Ok(f);
         }
     }
-    fs::File::open(p)
+    platform::open(p)
 }
 
 /// First and last SAMPLE bytes (the whole file when smaller than two samples).

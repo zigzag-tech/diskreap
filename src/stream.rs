@@ -80,13 +80,12 @@ pub fn placement(p: &Path, home: &Path) -> Result<(), String> {
 fn open_noatime(p: &Path) -> std::io::Result<File> {
     #[cfg(target_os = "linux")]
     {
-        use std::os::unix::fs::OpenOptionsExt;
         // O_NOATIME needs ownership; fall back to a plain open (only our own files get here).
-        if let Ok(f) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOATIME).open(p) {
+        if let Ok(f) = crate::platform::open_with(p, libc::O_NOATIME) {
             return Ok(f);
         }
     }
-    File::open(p)
+    crate::platform::open(p)
 }
 
 fn timestamped(line: &str) -> bool {
