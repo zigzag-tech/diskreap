@@ -121,6 +121,42 @@ mod imp {
             }
         }
     }
+    /// How long one open may wait before `interrupted` ends it.
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 2 } else { 10 });
+
+    /// Run a blocking call that a signal ends (EINTR) once it has waited `PATIENCE`. macOS
+    /// interrupts most opens it will not answer by itself after some seconds, but not all: one
+    /// waited 17 minutes until a debugger's signal ended it (2026-12-29).
+    fn interrupted<T>(call: impl FnOnce() -> T) -> T {
+        use std::sync::{Mutex, Once};
+        use std::time::{Duration, Instant};
+        static WAITING: Mutex<Vec<(usize, Instant)>> = Mutex::new(Vec::new());
+        static START: Once = Once::new();
+        extern "C" fn wake(_: libc::c_int) {}
+        START.call_once(|| {
+            // SAFETY: an empty handler; without SA_RESTART the blocked call returns EINTR.
+            unsafe {
+                let mut sa: libc::sigaction = std::mem::zeroed();
+                sa.sa_sigaction = wake as *const () as usize;
+                libc::sigaction(libc::SIGUSR2, &sa, std::ptr::null_mut());
+            }
+            std::thread::spawn(|| loop {
+                std::thread::sleep(Duration::from_millis(500));
+                // Under the lock a listed thread is still inside `interrupted`, so it is alive.
+                for (t, since) in WAITING.lock().unwrap().iter() {
+                    if since.elapsed() >= PATIENCE {
+                        unsafe { libc::pthread_kill(*t as libc::pthread_t, libc::SIGUSR2) };
+                    }
+                }
+            });
+        });
+        let me = unsafe { libc::pthread_self() } as usize;
+        WAITING.lock().unwrap().push((me, Instant::now()));
+        let r = call();
+        WAITING.lock().unwrap().retain(|w| w.0 != me);
+        r
+    }
+
     /// Run one open of `p`, giving up as `open` describes. `folder`: what else is refused
     /// with it on home's own disk (elsewhere the whole disk is).
     fn answered<T>(p: &Path, folder: Option<&Path>, mut call: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
@@ -148,7 +184,7 @@ mod imp {
         }
         let start = Instant::now();
         loop {
-            let e = match call() {
+            let e = match interrupted(&mut call) {
                 Err(e) if e.raw_os_error() == Some(libc::EINTR) => e,
                 r => return r,
             };
@@ -157,6 +193,7 @@ mod imp {
                 // An hourly run without the approval meets hundreds of private folders.
                 static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 match SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                    _ if start.elapsed() >= PATIENCE => eprintln!("diskreap: gave up opening {}: no answer in {} s", p.display(), PATIENCE.as_secs()),
                     0..=2 => eprintln!("diskreap: gave up opening {}: the system did not answer{}", p.display(),
                         if cfg!(target_os = "macos") { " (privacy approval pending? add diskreap to Full Disk Access)" } else { "" }),
                     3 => eprintln!("diskreap: more places did not answer; not listing them"),
@@ -330,32 +367,17 @@ mod open_tests {
     use super::*;
     use std::time::{Duration, Instant};
 
-    /// A real open that never completes (a FIFO without a writer), interrupted every 300 ms.
+    /// A real open that never completes (a FIFO without a writer) and that nothing interrupts.
     #[test]
     fn an_open_the_system_never_answers_is_given_up() {
-        extern "C" fn nop(_: libc::c_int) {}
         let d = std::env::temp_dir().join(format!("dr-blocked-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let f = d.join("fifo");
         let c = std::ffi::CString::new(f.to_str().unwrap()).unwrap();
         std::fs::write(d.join("plain"), "x").unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let t = unsafe {
-            assert_eq!(libc::mkfifo(c.as_ptr(), 0o600), 0);
-            let mut sa: libc::sigaction = std::mem::zeroed();
-            sa.sa_sigaction = nop as *const () as usize; // no SA_RESTART: open returns EINTR
-            assert_eq!(libc::sigaction(libc::SIGUSR1, &sa, std::ptr::null_mut()), 0);
-            libc::pthread_self() as usize
-        };
-        let pinger = std::thread::spawn(move || {
-            while rx.recv_timeout(Duration::from_millis(300)).is_err() {
-                unsafe { libc::pthread_kill(t as libc::pthread_t, libc::SIGUSR1) };
-            }
-        });
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         let s = Instant::now();
         let e = open(&f).unwrap_err();
-        tx.send(()).unwrap();
-        pinger.join().unwrap();
         assert!(blocked(&e), "{e}");
         assert!(s.elapsed() >= Duration::from_secs(1), "a stray signal alone is not a refusal");
         // The same area is refused at once, without waiting again; elsewhere still opens.
