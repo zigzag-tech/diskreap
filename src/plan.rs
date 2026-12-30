@@ -557,6 +557,7 @@ pub fn check(it: &Item, cx: &Ctx) -> Result<(), String> {
         }
         "cache" => {
             let c = it.cache.as_ref().ok_or("bad plan item")?;
+            other_disk(fs_space(cx.home), fs_space(p))?;
             if c.strat == "whole" {
                 return unknown_cache(p, c.days, cx);
             }
@@ -589,6 +590,21 @@ pub fn check(it: &Item, cx: &Ctx) -> Result<(), String> {
         }
         _ => Err("report only".into()),
     }
+}
+
+/// A cache reached through a link may sit on another disk than `$HOME`: emptying it cannot
+/// relieve `$HOME`'s, so it is judged by its own disk's free space. (2026-12-30: a full 460 GB
+/// disk made 40 GB of models on a second disk with 600 GB free deletable.)
+fn other_disk(home: Option<(u64, u64)>, own: Option<(u64, u64)>) -> Result<(), String> {
+    let (Some(h), Some((t, a))) = (home, own) else {
+        return Err("free space of its disk unknown".into());
+    };
+    // As in `watched_filesystems`: same size and (nearly) same free space ≈ same filesystem,
+    // which also holds for subvolumes and APFS volumes, whose device ids differ.
+    if (h.0 == t && h.1.abs_diff(a) < 64 << 20) || level_of(t, a) != Level::Ok {
+        return Ok(());
+    }
+    Err(format!("on another disk, which has {} free", util::human(a)))
 }
 
 fn pressure(p: &Policy) -> Result<(), String> {
@@ -1322,7 +1338,9 @@ pub fn scan(o: &ScanOpts) -> Plan {
         if st.bytes < 10 << 20 {
             continue;
         }
-        dedupe_roots.push(p.clone());
+        if other_disk(fs_space(&home), fs_space(&p)).is_ok() {
+            dedupe_roots.push(p.clone());
+        }
         let mut it = item("cache", &p, st.bytes, st.used);
         it.cache = Some(CacheRef {
             strat: "whole".into(),
@@ -1851,6 +1869,16 @@ mod tests {
         assert_eq!(backup_series("12345678abcdef"), None);
         assert_eq!(backup_series("db-2026-11-04T10-00.tar.gz").as_deref(), Some("db#tar.gz"));
         assert_eq!(backup_series("db-2026-11-04T10-00Z.tar"), None, "touches a letter: not sure, keep");
+    }
+
+    #[test]
+    fn a_cache_on_another_disk_goes_only_when_that_disk_is_low() {
+        let home = Some((460 * GB, 20 * GB));
+        assert!(other_disk(home, home).is_ok());
+        assert!(other_disk(home, Some((460 * GB, 20 * GB + (1 << 20)))).is_ok(), "same disk, a moment later");
+        assert!(other_disk(home, Some((1800 * GB, 600 * GB))).unwrap_err().contains("another disk"));
+        assert!(other_disk(home, Some((1800 * GB, 50 * GB))).is_ok(), "that disk is low itself");
+        assert!(other_disk(home, None).is_err(), "unknown is not low");
     }
 
     #[test]
