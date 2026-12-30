@@ -770,7 +770,7 @@ fn old_backup(p: &Path, cx: &Ctx) -> Result<(), String> {
     }
     let st = act::tree_stats(p);
     let parent = p.parent().ok_or("no parent")?;
-    let newer = std::fs::read_dir(parent)
+    let newer = crate::platform::read_dir(parent)
         .into_iter()
         .flatten()
         .flatten()
@@ -874,7 +874,7 @@ fn tmp_split(it: &Item, cx: &Ctx) -> bool {
 /// Newest sign of work in a worktree, cheaply: the walk's newest mtime, git's own
 /// metadata (index/HEAD/reflog) and the top-level entries' mtimes.
 fn worktree_last_active(p: &Path, walked_newest: i64) -> i64 {
-    let top_mtime = std::fs::read_dir(p)
+    let top_mtime = crate::platform::read_dir(p)
         .map(|rd| rd.flatten().map(|e| util::mtime_of(&e.path())).max().unwrap_or(0))
         .unwrap_or(0);
     walked_newest.max(git::activity(p)).max(top_mtime)
@@ -988,7 +988,7 @@ const PROJECT_MANIFESTS: &[&str] = &[
 
 pub fn has_project_manifest(dir: &Path) -> bool {
     PROJECT_MANIFESTS.iter().any(|m| dir.join(m).is_file())
-        || std::fs::read_dir(dir).map(|rd| rd.flatten().any(|e| {
+        || crate::platform::read_dir(dir).map(|rd| rd.flatten().any(|e| {
             let n = e.file_name().to_string_lossy().into_owned();
             n.starts_with("requirements") && n.ends_with(".txt")
         })).unwrap_or(false)
@@ -1309,7 +1309,7 @@ pub fn scan(o: &ScanOpts) -> Plan {
         .filter_map(|r| r.split('/').next())
         .collect();
     let mut dedupe_roots: Vec<PathBuf> = Vec::new();
-    for e in std::fs::read_dir(home.join(".cache")).into_iter().flatten().flatten() {
+    for e in crate::platform::read_dir(home.join(".cache")).into_iter().flatten().flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
         if known.contains(&name.as_str())
@@ -1432,7 +1432,7 @@ pub fn scan(o: &ScanOpts) -> Plan {
     };
     let mut layer: Vec<Item> = Vec::new();
     for root in &roots {
-        for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        for e in crate::platform::read_dir(root).into_iter().flatten().flatten() {
             push_tmp(&mut layer, e.path());
         }
     }
@@ -1442,7 +1442,7 @@ pub fn scan(o: &ScanOpts) -> Plan {
         for it in judged.iter_mut().filter(|i| !i.ok) {
             if tmp_split(it, &cx) {
                 it.why += "; its entries are judged one by one";
-                for e in std::fs::read_dir(&it.path).into_iter().flatten().flatten() {
+                for e in crate::platform::read_dir(&it.path).into_iter().flatten().flatten() {
                     push_tmp(&mut next, e.path());
                 }
             }
@@ -1611,7 +1611,7 @@ pub fn scan(o: &ScanOpts) -> Plan {
 fn backup_series_in(d: &Path, depth: usize, old: &mut Vec<Item>, items: &mut Vec<Item>) -> bool {
     let mut series: BTreeMap<String, Vec<(PathBuf, act::TreeStats)>> = BTreeMap::new();
     let (mut undated, mut dated_below) = (Vec::new(), false);
-    for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+    for e in crate::platform::read_dir(d).into_iter().flatten().flatten() {
         let p = e.path();
         let Ok(ft) = e.file_type() else { continue };
         if ft.is_symlink() {

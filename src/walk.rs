@@ -294,7 +294,7 @@ fn worker(sh: Arc<Shared>, slot: Arc<Mutex<Slot>>) {
 }
 
 fn process(sh: &Shared, item: Item) {
-    let rd = match fs::read_dir(&item.path) {
+    let rd = match crate::platform::read_dir(&item.path) {
         Ok(r) => r,
         Err(_) => {
             sh.errors.fetch_add(1, Relaxed);

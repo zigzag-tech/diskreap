@@ -78,7 +78,7 @@ fn read_hub(root: &Path) -> Option<Hub> {
     // (dir, owning repo, inside a `blobs` dir)
     let mut stack: Vec<(PathBuf, Option<PathBuf>, bool)> = vec![(root.clone(), None, false)];
     while let Some((d, repo, in_blobs)) = stack.pop() {
-        let Ok(rd) = fs::read_dir(&d) else { continue };
+        let Ok(rd) = crate::platform::read_dir(&d) else { continue };
         for e in rd.flatten() {
             let p = e.path();
             let Ok(m) = fs::symlink_metadata(&p) else { continue };
@@ -124,7 +124,7 @@ fn sidecars(f: &Path) -> Vec<PathBuf> {
         return vec![];
     };
     let prefix = format!("{}.", name.to_string_lossy());
-    fs::read_dir(dir)
+    crate::platform::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()

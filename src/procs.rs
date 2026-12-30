@@ -274,10 +274,42 @@ pub struct Refs {
     refs: Vec<(PathBuf, String)>,
     /// (checkout, checkout it links into): links.rs, from the scan's walk.
     pub links: Vec<(PathBuf, PathBuf)>,
+    /// A source of references the system would not let us read. What it names is unknown, so
+    /// everything counts as referenced: skipping it would delete what a service needs.
+    blocked: Option<String>,
 }
 
 impl Refs {
+    /// `r`'s value; when the system blocked it, the reference list is incomplete.
+    fn known<T>(&mut self, p: &Path, r: std::io::Result<T>) -> Option<T> {
+        if let Err(e) = &r {
+            if crate::platform::blocked(e) && self.blocked.is_none() {
+                self.blocked = Some(format!("unknown: {} could not be read, so what it uses is kept", p.display()));
+                eprintln!("diskreap: {} may name paths a service needs; everything that check covers is kept", p.display());
+            }
+        }
+        r.ok()
+    }
+
+    // Once one source is blocked everything is kept, so the rest is not worth waiting for.
+    fn text(&mut self, p: &Path) -> Option<String> {
+        if self.blocked.is_some() {
+            return None;
+        }
+        let r = crate::platform::read_to_string(p);
+        self.known(p, r)
+    }
+
+    fn list(&mut self, d: &Path) -> Vec<std::fs::DirEntry> {
+        if self.blocked.is_some() {
+            return Vec::new();
+        }
+        let r = crate::platform::read_dir(d);
+        self.known(d, r).into_iter().flatten().flatten().collect()
+    }
+
     pub fn collect(home: &Path, inuse: &InUse) -> Refs {
+        let mut r = Refs::default();
         let mut files: Vec<PathBuf> = Vec::new();
         let dirs = [
             PathBuf::from("/etc/systemd/system"),
@@ -289,12 +321,11 @@ impl Refs {
             PathBuf::from("/Library/LaunchDaemons"),
         ];
         for d in dirs {
-            collect_files(&d, 2, &mut files);
+            r.collect_files(&d, 2, &mut files);
         }
         files.push(PathBuf::from("/etc/crontab"));
-        let mut r = Refs::default();
         for f in files {
-            if let Ok(s) = std::fs::read_to_string(&f) {
+            if let Some(s) = r.text(&f) {
                 r.scan_text(&s, &f.to_string_lossy(), home);
             }
         }
@@ -308,6 +339,58 @@ impl Refs {
         r.local_deps(live, home);
         r.through_links();
         r
+    }
+
+    fn collect_files(&mut self, d: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        for e in self.list(d) {
+            let p = e.path();
+            match e.file_type() {
+                Ok(t) if t.is_dir() && depth > 0 => self.collect_files(&p, depth - 1, out),
+                Ok(t) if t.is_file() || t.is_symlink() => out.push(p),
+                _ => {}
+            }
+        }
+    }
+
+    /// Directories `proj` loads packages from that are not installed copies: `file:`/`link:`
+    /// specs in its package.json (resolved against `proj`) and symlinked entries of its
+    /// node_modules (`name` or `@scope/name`). Canonical paths; tarballs and dangling links skipped.
+    fn npm_local_deps(&mut self, proj: &Path) -> Vec<PathBuf> {
+        let mut out = BTreeSet::new();
+        let mut add = |p: PathBuf| {
+            if let Ok(real) = std::fs::canonicalize(&p) {
+                if real.is_dir() && !in_node_modules(&real) {
+                    out.insert(real);
+                }
+            }
+        };
+        let manifest = self.text(&proj.join("package.json"));
+        if let Some(v) = manifest.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) {
+            for key in ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] {
+                for spec in v.get(key).and_then(|d| d.as_object()).into_iter().flat_map(|d| d.values()) {
+                    let s = spec.as_str().unwrap_or("");
+                    if let Some(rel) = s.strip_prefix("file:").or_else(|| s.strip_prefix("link:")) {
+                        add(proj.join(rel));
+                    }
+                }
+            }
+        }
+        let nm = proj.join("node_modules");
+        for e in self.list(&nm) {
+            let name = e.file_name();
+            let scoped = name.to_string_lossy().starts_with('@');
+            let entries: Vec<std::fs::DirEntry> = if scoped {
+                self.list(&e.path())
+            } else {
+                vec![e]
+            };
+            for e in entries {
+                if e.file_type().map(|t| t.is_symlink()).unwrap_or(false) {
+                    add(e.path());
+                }
+            }
+        }
+        out.into_iter().collect()
     }
 
     /// Local packages a serviced or running project loads from elsewhere on disk: npm
@@ -347,7 +430,7 @@ impl Refs {
             if !done.insert(proj.clone()) {
                 continue;
             }
-            for dep in npm_local_deps(&proj) {
+            for dep in self.npm_local_deps(&proj) {
                 if dep == home || done.contains(&dep) {
                     continue;
                 }
@@ -371,7 +454,7 @@ impl Refs {
             if !small || !seen.insert(p.clone()) {
                 continue;
             }
-            if let Ok(s) = std::fs::read_to_string(&p) {
+            if let Some(s) = self.text(&p) {
                 self.scan_text(&s, &format!("{} (named by {src})", p.display()), home);
             }
         }
@@ -445,7 +528,7 @@ impl Refs {
                     .map(|a| a.iter().filter_map(|k| k.as_str()).collect());
                 let (Some(file), Some(keys)) = (file, keys) else { bad("protect_config_refs entries need string `file` and array `keys`") };
                 let path = util::expand_tilde(file);
-                let Ok(text) = std::fs::read_to_string(&path) else { continue }; // absent on this host: nothing to protect
+                let Some(text) = self.text(&path) else { continue }; // absent on this host: nothing to protect
                 let Ok(doc) = serde_json::from_str::<serde_json::Value>(&text) else {
                     eprintln!("diskreap: protect_config_refs: {} is not valid JSON; its paths are NOT protected", path.display());
                     continue;
@@ -466,8 +549,7 @@ impl Refs {
         dirs.sort();
         dirs.dedup();
         for d in dirs {
-            let Ok(rd) = std::fs::read_dir(&d) else { continue };
-            for e in rd.flatten() {
+            for e in self.list(&d) {
                 let p = e.path();
                 let src = format!("command {} on PATH", p.display());
                 if let Ok(t) = std::fs::read_link(&p) {
@@ -476,8 +558,9 @@ impl Refs {
                     continue;
                 }
                 // `#!/path/to/venv/bin/python` — read only the first line of small files.
-                if std::fs::metadata(&p).map(|m| m.is_file() && m.len() < 1 << 20).unwrap_or(false) {
-                    if let Ok(f) = std::fs::File::open(&p) {
+                if self.blocked.is_none() && std::fs::metadata(&p).map(|m| m.is_file() && m.len() < 1 << 20).unwrap_or(false) {
+                    let f = crate::platform::open(&p);
+                    if let Some(f) = self.known(&p, f) {
                         use std::io::{BufRead, BufReader, Read};
                         let mut line = String::new();
                         let _ = BufReader::new(f.take(512)).read_line(&mut line);
@@ -510,6 +593,9 @@ impl Refs {
     /// everything inside it: the operator protected the whole tree, and a backup or log rule
     /// judges single files (a dump inside a protected backup dir must not go, 2026-11-13).
     pub fn within(&self, dir: &Path) -> Option<&str> {
+        if let Some(b) = &self.blocked {
+            return Some(b);
+        }
         self.refs
             .iter()
             .find(|(p, s)| p.starts_with(dir) || (s.starts_with("protect_paths ") && dir.starts_with(p)))
@@ -536,47 +622,6 @@ fn in_node_modules(p: &Path) -> bool {
     p.components().any(|c| c.as_os_str() == "node_modules")
 }
 
-/// Directories `proj` loads packages from that are not installed copies: `file:`/`link:`
-/// specs in its package.json (resolved against `proj`) and symlinked entries of its
-/// node_modules (`name` or `@scope/name`). Canonical paths; tarballs and dangling links skipped.
-fn npm_local_deps(proj: &Path) -> Vec<PathBuf> {
-    let mut out = BTreeSet::new();
-    let mut add = |p: PathBuf| {
-        if let Ok(real) = std::fs::canonicalize(&p) {
-            if real.is_dir() && !in_node_modules(&real) {
-                out.insert(real);
-            }
-        }
-    };
-    let manifest = std::fs::read_to_string(proj.join("package.json")).ok();
-    if let Some(v) = manifest.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()) {
-        for key in ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] {
-            for spec in v.get(key).and_then(|d| d.as_object()).into_iter().flat_map(|d| d.values()) {
-                let s = spec.as_str().unwrap_or("");
-                if let Some(rel) = s.strip_prefix("file:").or_else(|| s.strip_prefix("link:")) {
-                    add(proj.join(rel));
-                }
-            }
-        }
-    }
-    let nm = proj.join("node_modules");
-    for e in std::fs::read_dir(&nm).into_iter().flatten().flatten() {
-        let name = e.file_name();
-        let scoped = name.to_string_lossy().starts_with('@');
-        let entries: Vec<std::fs::DirEntry> = if scoped {
-            std::fs::read_dir(e.path()).into_iter().flatten().flatten().collect()
-        } else {
-            vec![e]
-        };
-        for e in entries {
-            if e.file_type().map(|t| t.is_symlink()).unwrap_or(false) {
-                add(e.path());
-            }
-        }
-    }
-    out.into_iter().collect()
-}
-
 /// Every string value under any of `keys`, at any depth of `v`.
 fn collect_keyed(v: &serde_json::Value, keys: &[&str], src: &str, out: &mut Vec<(PathBuf, String)>) {
     match v {
@@ -590,18 +635,6 @@ fn collect_keyed(v: &serde_json::Value, keys: &[&str], src: &str, out: &mut Vec<
         }
         serde_json::Value::Array(a) => a.iter().for_each(|x| collect_keyed(x, keys, src, out)),
         _ => {}
-    }
-}
-
-fn collect_files(d: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(d) else { return };
-    for e in rd.flatten() {
-        let p = e.path();
-        match e.file_type() {
-            Ok(t) if t.is_dir() && depth > 0 => collect_files(&p, depth - 1, out),
-            Ok(t) if t.is_file() || t.is_symlink() => out.push(p),
-            _ => {}
-        }
     }
 }
 
@@ -626,9 +659,22 @@ mod refs_tests {
     }
 
     #[test]
+    fn an_unreadable_source_keeps_everything_and_an_absent_one_does_not() {
+        let mut r = Refs::default();
+        assert!(r.text(Path::new("/nonexistent/unit")).is_none());
+        assert!(r.within(Path::new("/home/u/app")).is_none());
+        let e = std::io::Error::from_raw_os_error(libc::EINTR);
+        assert!(r.known(Path::new("/vol/units.json"), Err::<(), _>(e)).is_none());
+        let why = r.within(Path::new("/home/u/app")).unwrap();
+        assert!(why.contains("/vol/units.json"), "{why}");
+    }
+
+    #[test]
     fn a_named_config_file_and_a_linked_venv_protect_the_real_venv() {
         let d = std::env::temp_dir().join(format!("dr-linked-venv-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
+        // macOS's temp dir is behind a symlink; references resolve to real paths.
+        let d = { std::fs::create_dir_all(&d).unwrap(); std::fs::canonicalize(&d).unwrap() };
         let home = d.as_path();
         let real = home.join("engine/.venv/bin");
         std::fs::create_dir_all(&real).unwrap();

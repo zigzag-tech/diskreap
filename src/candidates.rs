@@ -79,7 +79,7 @@ pub fn looks_personal(path: &str, home: &Path) -> bool {
     let (mut media, mut files, mut seen) = (0u32, 0u32, 0u32);
     let mut stack = vec![(p.to_path_buf(), 0)];
     while let Some((dir, depth)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Ok(rd) = crate::platform::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             seen += 1;
             if seen > 400 {

@@ -67,6 +67,8 @@ Every rule here comes from cleaning a real 1.8 TB workstation that hit 100% whil
 
 On macOS, iCloud items that are not downloaded are never fetched: they take no local space, and opening one can block forever.
 
+A file the system will not open is given up on, not retried: macOS holds such an open while a privacy approval is pending (a removable volume, Documents). diskreap names the file and carries on. If the file is one that says what services use, everything that check protects is kept until it can be read, and cleanup that does not depend on it still runs. To allow access, add the installed `diskreap` under System Settings → Privacy & Security → Full Disk Access. macOS ties that approval to the program's signature, so `install.sh` signs with a Developer ID Application identity when the Mac has one, and the approval then survives updates (`DISKREAP_SIGN_IDENTITY` picks another identity; `-` skips signing).
+
 ## What is filling the disk: `diskreap growth`
 
 ```

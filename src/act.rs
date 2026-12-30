@@ -79,7 +79,7 @@ fn rm_rec(p: &Path, dev: u64, md: &fs::Metadata) -> std::io::Result<()> {
             p.display()
         )));
     }
-    for e in fs::read_dir(p)? {
+    for e in crate::platform::read_dir(p)? {
         let e = e?;
         let cm = fs::symlink_metadata(e.path())?;
         rm_rec(&e.path(), dev, &cm)?;
@@ -128,13 +128,10 @@ pub fn tree_stats(p: &Path) -> TreeStats {
             st.keep |= q.file_name().is_some_and(|n| n == ".diskreap-keep");
         }
         if m.is_dir() && platform::dev(&m) == dev {
-            stack.extend(
-                fs::read_dir(&q)
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .map(|e| e.path()),
-            );
+            let rd = crate::platform::read_dir(&q);
+            // What the system would not list may hold a keep mark or fresh files: keep it.
+            st.keep |= rd.as_ref().is_err_and(platform::blocked);
+            stack.extend(rd.into_iter().flatten().flatten().map(|e| e.path()));
         }
     }
     st
@@ -182,7 +179,7 @@ pub fn cache_pass(it: &Item, cx: &Ctx, delete: bool) -> CacheResult {
     if c.strat == "age-files" {
         let mut stack = vec![dir.to_path_buf()];
         while let Some(d) = stack.pop() {
-            let Ok(rd) = fs::read_dir(&d) else { continue };
+            let Ok(rd) = crate::platform::read_dir(&d) else { continue };
             for e in rd.flatten() {
                 let Ok(m) = fs::symlink_metadata(e.path()) else {
                     continue;
@@ -214,7 +211,7 @@ pub fn cache_pass(it: &Item, cx: &Ctx, delete: bool) -> CacheResult {
         level = level
             .iter()
             .flat_map(|d| {
-                fs::read_dir(d)
+                crate::platform::read_dir(d)
                     .into_iter()
                     .flatten()
                     .flatten()
@@ -242,12 +239,17 @@ fn tree_usage(p: &Path, dev: u64) -> (u64, i64) {
     let mut b = platform::alloc(&m);
     let mut used = platform::last_use(&m);
     if m.is_dir() && platform::dev(&m) == dev {
-        if let Ok(rd) = fs::read_dir(p) {
-            for e in rd.flatten() {
-                let (cb, cu) = tree_usage(&e.path(), dev);
-                b += cb;
-                used = used.max(cu);
+        match crate::platform::read_dir(p) {
+            Ok(rd) => {
+                for e in rd.flatten() {
+                    let (cb, cu) = tree_usage(&e.path(), dev);
+                    b += cb;
+                    used = used.max(cu);
+                }
             }
+            // Its contents may be fresh: unknown is in use.
+            Err(e) if platform::blocked(&e) => used = i64::MAX,
+            Err(_) => {}
         }
     }
     (b, used)
@@ -637,7 +639,7 @@ pub fn reap_approved(path: &Path, approval: &str) -> Result<u64, String> {
 
 fn remove_wt(p: &Path) -> bool {
     // Sealed (read-only) trees inside make `git worktree remove` fail: unseal first.
-    if let Ok(rd) = fs::read_dir(p) {
+    if let Ok(rd) = crate::platform::read_dir(p) {
         for e in rd.flatten() {
             let _ = unseal(&e.path());
         }
@@ -649,7 +651,7 @@ fn unseal(p: &Path) -> std::io::Result<()> {
     let m = fs::symlink_metadata(p)?;
     platform::make_removable(p, &m)?;
     if m.is_dir() {
-        for e in fs::read_dir(p)?.flatten() {
+        for e in crate::platform::read_dir(p)?.flatten() {
             unseal(&e.path())?;
         }
     }
