@@ -46,15 +46,19 @@ if [ "$(uname -s)" = Darwin ]; then
   if [ -z "$id" ]; then
     echo "note: no Developer ID here; Full Disk Access must be granted again after every update"
   elif [ "$id" != - ]; then
-    sign=(codesign --force --timestamp=none --identifier io.github.diskreap --sign "$id" "$bin")
+    # Sign a copy and swap it in: an interrupted codesign leaves a file launchd refuses to
+    # start (OS_REASON_CODESIGNING, 2026-12-30), and the scheduled job would die unseen.
+    cp "$bin" "$bin.signing"
+    sign=(codesign --force --timestamp=none --identifier io.github.diskreap --sign "$id" "$bin.signing")
     # Over SSH the keychain only answers in the logged-in user's session.
     [ -z "${SSH_CONNECTION:-}" ] || sign=(sudo -n launchctl asuser "$(id -u)" sudo -n -u "$(id -un)" "${sign[@]}")
     # A keychain prompt nobody sees would wait forever.
     "${sign[@]}" & pid=$!
     for _ in $(seq 60); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
     kill "$pid" 2>/dev/null || true
-    wait "$pid" && codesign --verify --strict "$bin" ||
-      { echo "signing $bin failed (DISKREAP_SIGN_IDENTITY=- installs it unsigned)" >&2; exit 1; }
+    wait "$pid" && codesign --verify --strict "$bin.signing" ||
+      { rm -f "$bin.signing" "$bin.signing.cstemp"; echo "signing $bin failed; it is installed unsigned. A keychain prompt may be waiting on this Mac's screen (DISKREAP_SIGN_IDENTITY=- skips signing)" >&2; exit 1; }
+    mv -f "$bin.signing" "$bin"
     echo "signed $bin"
   fi
 fi
