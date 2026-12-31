@@ -171,7 +171,7 @@ same user) and reconnects on its own.
 
 - **Instructions only narrow.** Free text ("only caches older than 30d", "never touch
   ~/archive", "free 25%", "report only") is read by a deterministic parser; clauses it
-  does not understand go to a Harmony LLM router when one answers on
+  does not understand go to a YakGrid LLM router when one answers on
   `127.0.0.1:8188` (`llm_base_url` in the config; `"llm": false` turns it off) and are
   otherwise shown back as not understood. An instruction can remove candidates or
   lower an action; it can never make diskreap consider something its safety floor

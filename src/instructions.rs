@@ -4,7 +4,7 @@
 //! proposed action (delete → archive → keep); they can never make diskreap
 //! consider a path its safety floor excludes. Free text is read by a
 //! deterministic clause parser first; only the clauses it does not understand go
-//! to an LLM (a Harmony router, when one answers), which must answer with the
+//! to an LLM (a YakGrid router, when one answers), which must answer with the
 //! same structured fields. What was understood, what was not, and which
 //! interpreter ran are all returned so the person sees them before deciding.
 
@@ -258,7 +258,7 @@ pub fn parse_rules(text: &str, machine: &str) -> (Interp, Vec<String>) {
     (interp, unparsed)
 }
 
-/// Ask a Harmony router to read the clauses the parser did not understand.
+/// Ask a YakGrid router to read the clauses the parser did not understand.
 fn llm(clauses: &[String], machine: &str) -> Result<Interp, String> {
     let base = crate::util::config_json()
         .and_then(|c| c.get("llm_base_url").and_then(Value::as_str).map(str::to_string))
@@ -278,7 +278,7 @@ fn llm(clauses: &[String], machine: &str) -> Result<Interp, String> {
     });
     let out = crate::util::run(
         &[
-            "curl", "-sS", "--max-time", "25", "-H", "content-type: application/json", "-H", "x-harmony-owner: diskreap",
+            "curl", "-sS", "--max-time", "25", "-H", "content-type: application/json", "-H", "x-yakgrid-owner: diskreap",
             "-d", &body.to_string(), &format!("{}/chat/completions", base.trim_end_matches('/')),
         ],
         None,
