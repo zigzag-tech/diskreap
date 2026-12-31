@@ -445,7 +445,7 @@ impl Refs {
     /// Small text files a service definition names (`Environment=UNITS=/etc/x/units.json`)
     /// are scanned too, one hop: a broker that starts its engines on demand names their
     /// interpreters there, not in its unit. Missing that deleted the venv of an idle
-    /// Harmony LLM unit, so every request to it failed (2026-11-06).
+    /// YakGrid LLM unit, so every request to it failed (2026-11-06).
     fn config_files(&mut self, home: &Path) {
         let named: Vec<(PathBuf, String)> = self.refs.clone();
         let mut seen = BTreeSet::new();
