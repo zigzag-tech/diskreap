@@ -1314,6 +1314,9 @@ pub fn scan(o: &ScanOpts) -> Plan {
             } else {
                 it.why = format!("unused > {days}d ({} total)", util::human(r.total));
             }
+            if r.named > 0 {
+                it.why += &format!("; {} idle model(s) kept: a service names them", r.named);
+            }
         }
         items.push(it);
     }

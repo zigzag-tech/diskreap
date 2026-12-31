@@ -21,7 +21,7 @@
 //!   download writes the blob before its link).
 //!
 //! Every unit is also kept while any of its files is open or mapped by a process, or a
-//! service references the repo by path.
+//! service references the repo by path or names its model id (models.rs).
 
 use crate::platform;
 use crate::plan::Ctx;
@@ -46,6 +46,8 @@ pub struct Pass {
     pub orphan_bytes: u64,
     /// Repos whose last use is beyond the horizon.
     pub idle_repos: Vec<String>,
+    /// Repos kept only because a service names them, though their last use is beyond the horizon.
+    pub named: usize,
 }
 
 struct Hub {
@@ -194,6 +196,10 @@ pub fn pass(dir: &Path, days: i64, cx: &Ctx, delete: bool) -> Pass {
             || cx.refs.within(repo).is_some()
             || repo.join(".diskreap-keep").exists()
         {
+            continue;
+        }
+        if cx.refs.names_model(&repo.file_name().unwrap_or_default().to_string_lossy()).is_some() {
+            r.named += 1;
             continue;
         }
         r.idle_repos.push(repo.file_name().unwrap_or_default().to_string_lossy().into_owned());

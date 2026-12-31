@@ -91,6 +91,12 @@ printf 'Signature: 8a477f597d28d172789f06886806bc55\n' >"$H/exported/daemon/targ
 echo '[package]' >"$H/exported/daemon/Cargo.toml"
 big "$H/.cache/huggingface/hub/models--old/w" 11M
 big "$H/.cache/huggingface/hub/models--new/w" 11M
+# Idle by file times, but named by id in the script a unit's config file starts.
+big "$H/.cache/huggingface/hub/models--acme--Voice-1.7B/w" 11M
+big "$H/.cache/modelscope/hub/models/acme/Voice-1___7B/w" 11M; big "$H/.cache/modelscope/hub/models/acme/unused/w" 11M
+mkdir -p "$H/ttsd"; echo 'MODEL = os.environ.get("TTS_MODEL", "acme/Voice-1.7B")' >"$H/ttsd/server.py"
+printf '{"argv": ["/usr/bin/python3", "%s/ttsd/server.py"]}\n' "$H" >"$H/ttsd/node.json"
+printf '[Service]\nExecStart=/usr/bin/python3 -m node %s/ttsd/node.json\n' "$H" >"$H/.config/systemd/user/ttsd.service"
 
 big "$T/tmp/stale-build/blob" 11M
 big "$T/tmp/live-session/blob" 11M
@@ -273,6 +279,9 @@ gone repo/artifacts/run1/hub/node_modules
 gone wt-merged
 gone .cache/huggingface/hub/models--old
 kept .cache/huggingface/hub/models--new
+kept .cache/huggingface/hub/models--acme--Voice-1.7B
+kept .cache/modelscope/hub/models/acme/Voice-1___7B
+gone .cache/modelscope/hub/models/acme/unused
 kept wt-unmerged
 kept wt-stashed
 kept wt-envdiff/.env

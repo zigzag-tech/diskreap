@@ -9,6 +9,7 @@ mod growth;
 mod dedupe;
 mod hf;
 mod links;
+mod models;
 mod mounts;
 mod plan;
 mod platform;

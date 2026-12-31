@@ -8,7 +8,7 @@
 //! or dynamic import).
 
 use crate::util::{self, run, which};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -58,6 +58,11 @@ impl InUse {
             set: paths.iter().map(PathBuf::from).collect(),
             complete: true,
         }
+    }
+
+    /// Every held path.
+    pub fn paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.set.iter()
     }
 
     /// First held path at or below `dir`. Paths order component-wise, so all
@@ -277,6 +282,10 @@ pub struct Refs {
     /// A source of references the system would not let us read. What it names is unknown, so
     /// everything counts as referenced: skipping it would delete what a service needs.
     blocked: Option<String>,
+    /// Model ids services name (`org/name`, lowercase -> who names it): models.rs.
+    pub models: BTreeMap<String, String>,
+    /// A file that may name models could not be read: every cached model counts as named.
+    pub models_unknown: Option<String>,
 }
 
 impl Refs {
@@ -333,6 +342,7 @@ impl Refs {
             r.scan_text(&o.stdout, "crontab", home);
         }
         r.config_files(home);
+        r.model_sources(inuse);
         r.path_commands(home);
         r.operator_protected();
         let live: Vec<(PathBuf, String)> = inuse.set.iter().map(|p| (p.clone(), "a running process".to_string())).collect();
@@ -578,6 +588,7 @@ impl Refs {
     }
 
     fn scan_text(&mut self, s: &str, src: &str, home: &Path) {
+        self.scan_models(s, src);
         let seps = |c: char| c.is_whitespace() || "\"'=:;,<>()[]{}`".contains(c);
         for tok in s.split(seps) {
             let tok = tok.trim_end_matches('/');
@@ -586,6 +597,11 @@ impl Refs {
                 self.refs.push((PathBuf::from(tok), src.to_string()));
             }
         }
+    }
+
+    /// Every referenced path, with the file that references it.
+    pub fn paths(&self) -> impl Iterator<Item = (&PathBuf, &str)> {
+        self.refs.iter().map(|(p, s)| (p, s.as_str()))
     }
 
     /// A service references something at or below `dir`.

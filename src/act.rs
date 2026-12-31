@@ -140,6 +140,8 @@ pub fn tree_stats(p: &Path) -> TreeStats {
 pub struct CacheResult {
     pub total: u64,
     pub bytes: u64,
+    /// Idle models kept because a service names them.
+    pub named: usize,
 }
 
 /// Measure (delete=false) or prune (delete=true) one cache per its strategy.
@@ -147,7 +149,7 @@ pub struct CacheResult {
 pub fn cache_pass(it: &Item, cx: &Ctx, delete: bool) -> CacheResult {
     let c = it.cache.as_ref().unwrap();
     let dir = Path::new(&it.path);
-    let mut r = CacheResult { total: 0, bytes: 0 };
+    let mut r = CacheResult { total: 0, bytes: 0, named: 0 };
     if c.strat == "whole" {
         // An unknown app's cache is one unit: aging its files one by one would break a
         // live content store's pins (plan::check decided the whole dir is unused).
@@ -169,6 +171,7 @@ pub fn cache_pass(it: &Item, cx: &Ctx, delete: bool) -> CacheResult {
         let p = crate::hf::pass(dir, c.days, cx, delete);
         r.total = p.total;
         r.bytes = p.bytes;
+        r.named = p.named;
         return r;
     }
     let cutoff = now() - c.days * DAY;
@@ -203,6 +206,7 @@ pub fn cache_pass(it: &Item, cx: &Ctx, delete: bool) -> CacheResult {
         return r;
     }
     // age-entries
+    let modelscope = dir.ends_with("modelscope/hub/models");
     let mut level = vec![dir.to_path_buf()];
     for i in 0..c.depth {
         let last = i + 1 == c.depth;
@@ -223,7 +227,14 @@ pub fn cache_pass(it: &Item, cx: &Ctx, delete: bool) -> CacheResult {
     for e in level {
         let (b, used) = tree_usage(&e, root_dev);
         r.total += b;
-        if used < cutoff && cx.inuse.under(&e).is_none() && (!delete || remove_tree(&e).is_ok()) {
+        if used >= cutoff || cx.inuse.under(&e).is_some() {
+            continue;
+        }
+        if modelscope && crate::models::modelscope_id(&e).is_some_and(|id| cx.refs.names_model(&id).is_some()) {
+            r.named += 1;
+            continue;
+        }
+        if !delete || remove_tree(&e).is_ok() {
             r.bytes += b;
         }
     }
